@@ -1,6 +1,6 @@
 # SwiftFlow
 
-Canvas-based flow diagram library for SwiftUI (iOS 26+ / macOS 26+).
+Canvas-based flow diagram library for SwiftUI (iOS 26+ / macOS 14+).
 
 ## Architecture
 

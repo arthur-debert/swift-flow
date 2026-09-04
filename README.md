@@ -9,7 +9,7 @@ Edges are batch-drawn via `GraphicsContext` for performance. Nodes are rendered 
 ## Requirements
 
 - Swift 6.2+
-- iOS 26+ / macOS 26+
+- iOS 26+ / macOS 14+
 
 ## Installation
 
