@@ -100,6 +100,28 @@ let horizontalHandles = [
 ]
 ```
 
+`position` determines the direction used to route an edge away from its
+handle. Set `normalizedLocation` when several handles need distinct locations
+on the same side of a node. Coordinates are proportional to the node's size;
+`(0, 0)` is its top-leading corner and `(1, 1)` is its bottom-trailing corner.
+
+```swift
+let portHandles = [
+    HandleDeclaration(
+        id: "port-1",
+        type: .source,
+        position: .bottom,
+        normalizedLocation: NormalizedHandleLocation(x: 0.25, y: 1)
+    ),
+    HandleDeclaration(
+        id: "port-2",
+        type: .source,
+        position: .bottom,
+        normalizedLocation: NormalizedHandleLocation(x: 0.75, y: 1)
+    ),
+]
+```
+
 Connection hit areas are independent from the edge endpoint position. This lets an app keep the edge endpoint at the node center while accepting drops across the whole node, or start connections only from a narrow border band:
 
 ```swift

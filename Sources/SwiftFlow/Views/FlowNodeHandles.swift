@@ -51,27 +51,15 @@ public struct FlowNodeHandles<NodeData: Sendable & Hashable>: View {
                         }
                         .scaleEffect(context.connectedHandleID == handle.id ? 1.12 : 1.0)
                         .frame(width: FlowHandle.diameter, height: FlowHandle.diameter)
-                        .position(Self.position(for: handle.position, in: proxy.size))
+                        .position(HandleGeometry.point(
+                            for: handle,
+                            in: CGRect(origin: .zero, size: proxy.size),
+                            inset: FlowHandle.diameter / 2
+                        ))
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
     }
 
-    private static func position(for handlePosition: HandlePosition, in size: CGSize) -> CGPoint {
-        let radius = FlowHandle.diameter / 2
-
-        switch handlePosition {
-        case .center:
-            return CGPoint(x: size.width / 2, y: size.height / 2)
-        case .top:
-            return CGPoint(x: size.width / 2, y: radius)
-        case .bottom:
-            return CGPoint(x: size.width / 2, y: size.height - radius)
-        case .left:
-            return CGPoint(x: radius, y: size.height / 2)
-        case .right:
-            return CGPoint(x: size.width - radius, y: size.height / 2)
-        }
-    }
 }

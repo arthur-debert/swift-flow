@@ -1509,7 +1509,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
         }
 
         guard let decl = node.handles.first(where: { $0.id == handleID }) else { return nil }
-        let point = handlePoint(for: decl.position, in: node)
+        let point = HandleGeometry.point(for: decl, in: node.frame)
         return HandleInfo(point: point, position: decl.position, type: decl.type)
     }
 
@@ -1689,16 +1689,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     // MARK: - Private
 
-    private func handlePoint(for position: HandlePosition, in node: FlowNode<Data>) -> CGPoint {
-        switch position {
-        case .center: CGPoint(x: node.position.x + node.size.width / 2, y: node.position.y + node.size.height / 2)
-        case .top:    CGPoint(x: node.position.x + node.size.width / 2, y: node.position.y)
-        case .bottom: CGPoint(x: node.position.x + node.size.width / 2, y: node.position.y + node.size.height)
-        case .left:   CGPoint(x: node.position.x, y: node.position.y + node.size.height / 2)
-        case .right:  CGPoint(x: node.position.x + node.size.width, y: node.position.y + node.size.height / 2)
-        }
-    }
-
     private func hitDistance(
         from point: CGPoint,
         to handle: HandleDeclaration,
@@ -1709,7 +1699,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
         case .disabled:
             return nil
         case .point(let radius):
-            let handlePoint = handlePoint(for: handle.position, in: node)
+            let handlePoint = HandleGeometry.point(for: handle, in: node.frame)
             let distance = hypot(point.x - handlePoint.x, point.y - handlePoint.y)
             return distance <= radius ? distance : nil
         case .node:
