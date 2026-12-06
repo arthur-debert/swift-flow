@@ -82,6 +82,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     public var onNodeDoubleTap: ((String) -> Void)?
     public var onEdgeDoubleTap: ((String) -> Void)?
     public var onCanvasDoubleTap: ((CGPoint) -> Void)?
+    public var onConnectionDrag: ((ConnectionDragEvent) -> Void)?
     public var onConnectionRejected: ((ConnectionProposal) -> Void)?
 
     // MARK: - Init
@@ -134,6 +135,12 @@ public final class FlowStore<Data: Sendable & Hashable> {
             return node
         }
         if nodes != nextNodes {
+            for node in nextNodes where nodeSnapshots[node.id] != nil {
+                if let old = nodeLookup[node.id],
+                   old.size != node.size || old.data != node.data || old.handles != node.handles {
+                    clearNodeSnapshot(for: node.id)
+                }
+            }
             nodes = nextNodes
             rebuildNodeLookup()
             selectedNodeIDs.formIntersection(nodeIDs)
@@ -313,12 +320,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if dropTargetNodeID.map({ nodeIDsToRemove.contains($0) }) == true {
             dropTargetNodeID = nil
         }
-        if connectionDraft.map({ nodeIDsToRemove.contains($0.sourceNodeID) }) == true {
-            connectionDraft = nil
-            clearActiveInteractionIfConnecting()
-        } else if connectionDraft?.targetNodeID.map({ nodeIDsToRemove.contains($0) }) == true {
-            connectionDraft?.targetNodeID = nil
-            connectionDraft?.targetHandleID = nil
+        if let draft = connectionDraft,
+           nodeIDsToRemove.contains(draft.sourceNodeID) || draft.targetNodeID.map(nodeIDsToRemove.contains) == true {
+            cancelConnection()
         }
         if nodeIDsToRemove.contains(where: activeInteractionContainsNode) {
             activeInteraction = nil
@@ -535,7 +539,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
         registerMoveUndo(from: startPositions, to: endPositions)
     }
 
-    private func completeNodeDrag(_ session: NodeDragSession) {
+    private func completeNodeDrag(_ session: NodeDragSession) -> [String: CGPoint]? {
         reconcileDraggedNodeParents(for: session)
 
         var endPositions: [String: CGPoint] = [:]
@@ -557,14 +561,14 @@ public final class FlowStore<Data: Sendable & Hashable> {
             let endParentID = endParentIDs[id] ?? nil
             return endParentID != parentID
         }
-        guard positionChanged || parentChanged else { return }
-        onNodeDragEnded?(endPositions)
+        guard positionChanged || parentChanged else { return nil }
         registerMoveUndo(
             from: session.startPositions,
             to: endPositions,
             parentIDsFrom: session.startParentIDs,
             parentIDsTo: endParentIDs
         )
+        return endPositions
     }
 
     private func registerMoveUndo(
@@ -689,9 +693,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// entry via ``completeMoveNodes(from:)`` and clears the session.
     public func endNodeDrag() {
         guard let session = nodeDragSession else { return }
-        completeNodeDrag(session)
+        let positions = completeNodeDrag(session)
         nodeDragSession = nil
         clearActiveInteractionIfDragging()
+        if let positions { onNodeDragEnded?(positions) }
     }
 
     /// Drop the active session without registering undo. Intended for
@@ -852,6 +857,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     public func removeEdge(_ edgeID: String) {
         let capturedEdge = edges.first { $0.id == edgeID }
+        if connectionDraft?.originalEdgeID == edgeID { cancelConnection() }
 
         edges.removeAll { $0.id == edgeID }
         rebuildConnectionLookup()
@@ -1533,12 +1539,14 @@ public final class FlowStore<Data: Sendable & Hashable> {
         )
         connectionDraft?.originalEdgeID = edgeBeingReconnected?(nodeID, handleID)
         activeInteraction = .connecting(sourceNodeID: nodeID, sourceHandleID: handleID)
+        if let connectionDraft { onConnectionDrag?(.began(connectionDraft)) }
     }
 
     func updateConnection(to point: CGPoint, targetNodeID: String? = nil, targetHandleID: String? = nil) {
         connectionDraft?.currentPoint = point
         connectionDraft?.targetNodeID = targetNodeID
         connectionDraft?.targetHandleID = targetHandleID
+        if let connectionDraft { onConnectionDrag?(.moved(connectionDraft)) }
     }
 
     func endConnection(targetNodeID: String, targetHandleID: String?) {
@@ -1560,18 +1568,21 @@ public final class FlowStore<Data: Sendable & Hashable> {
             )
         }
         let validator = configuration.connectionValidator ?? DefaultConnectionValidator()
+        connectionDraft = nil
+        clearActiveInteractionIfConnecting()
+        onConnectionDrag?(.ended(proposal))
         if validator.validate(proposal) {
             onConnect?(proposal)
         } else {
             onConnectionRejected?(proposal)
         }
-        connectionDraft = nil
-        clearActiveInteractionIfConnecting()
     }
 
     func cancelConnection() {
+        guard let draft = connectionDraft else { return }
         connectionDraft = nil
         clearActiveInteractionIfConnecting()
+        onConnectionDrag?(.cancelled(draft))
     }
 
     // MARK: - Handle Info (computed from HandleDeclaration)
@@ -1971,6 +1982,13 @@ public final class FlowStore<Data: Sendable & Hashable> {
 }
 
 // MARK: - ConnectionDraft
+
+public enum ConnectionDragEvent: Sendable, Equatable {
+    case began(ConnectionDraft)
+    case moved(ConnectionDraft)
+    case ended(ConnectionProposal)
+    case cancelled(ConnectionDraft)
+}
 
 public struct ConnectionDraft: Equatable, Sendable {
     public var originalEdgeID: String?

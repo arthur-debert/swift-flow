@@ -48,6 +48,8 @@ struct FlowStoreSynchronizationTests {
     func deletedWireDependencyCancelsDrop(_ removed: String) {
         let store = FlowStore(nodes: [a, b], edges: [edge])
         store.edgeBeingReconnected = { _, _ in edge.id }
+        var phases: [ConnectionDragEvent] = []
+        store.onConnectionDrag = { phases.append($0) }
         var connected = false
         store.onConnect = { _ in connected = true }
         store.beginConnection(nodeID: "a", handleID: "source", handleType: .source, handlePosition: .bottom)
@@ -62,5 +64,7 @@ struct FlowStoreSynchronizationTests {
         #expect(store.connectionDraft == nil)
         store.endConnection(targetNodeID: "b", targetHandleID: "target")
         #expect(!connected)
+        #expect(phases.count == 3)
+        if case .cancelled = phases.last {} else { Issue.record("Expected drag cancellation") }
     }
 }
