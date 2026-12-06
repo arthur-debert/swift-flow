@@ -24,6 +24,7 @@ public struct FlowCanvas<
     private var liveNodeInteractionPredicate: (FlowNode<NodeData>, FlowStore<NodeData>) -> Bool = { node, store in
         store.hoveredNodeID == node.id
     }
+    private var accessibilityNames: ((FlowNode<NodeData>) -> (label: String, identifier: String))?
     private var deleteActionHandler: ((FlowStore<NodeData>) -> Bool)?
     private var registeredDropTypes: [String] = []
     private var dropHandler: (@MainActor @Sendable (_ event: CanvasDropEvent) -> Bool)? = nil
@@ -172,6 +173,16 @@ public struct FlowCanvas<
         return copy
     }
 
+    /// Expose each card as an accessible button with its current on-screen bounds.
+    /// Activating a card directs subsequent keyboard commands to this canvas.
+    public func nodeAccessibility(
+        _ names: @escaping (FlowNode<NodeData>) -> (label: String, identifier: String)
+    ) -> FlowCanvas {
+        var copy = self
+        copy.accessibilityNames = names
+        return copy
+    }
+
     /// Overrides how the canvas handles Delete / Forward Delete while it
     /// has keyboard focus. Return `true` when the key was handled.
     public func deleteAction(_ action: @escaping (FlowStore<NodeData>) -> Bool) -> FlowCanvas {
@@ -317,6 +328,28 @@ public struct FlowCanvas<
     public var body: some View {
         GeometryReader { geometry in
             canvasBody(in: geometry.size)
+                .overlay(alignment: .topLeading) {
+                    if let accessibilityNames {
+                        ForEach(store.nodes) { node in
+                            let names = accessibilityNames(node)
+                            let center = store.viewport.canvasToScreen(CGPoint(x: node.frame.midX, y: node.frame.midY))
+                            Color.clear
+                                .frame(width: node.size.width * store.viewport.zoom, height: node.size.height * store.viewport.zoom)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(names.label)
+                                .accessibilityIdentifier(names.identifier)
+                                .accessibilityAddTraits(node.isSelected ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction {
+                                    store.selectNode(node.id)
+                                    #if os(macOS)
+                                    keyboardFocus.focus()
+                                    #endif
+                                }
+                                .position(center)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
         }
     }
 
