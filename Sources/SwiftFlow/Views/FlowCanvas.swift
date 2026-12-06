@@ -328,14 +328,15 @@ public struct FlowCanvas<
     public var body: some View {
         GeometryReader { geometry in
             canvasBody(in: geometry.size)
+                .overlay(alignment: .topLeading) { accessibleCards(live: false) }
         }
     }
 
     // Place accessible card buttons behind live controls so assistive input at
     // a field or slider reaches that control.
-    @ViewBuilder private var accessibleCards: some View {
+    @ViewBuilder private func accessibleCards(live: Bool) -> some View {
         if let accessibilityNames {
-            ForEach(store.nodes) { node in
+            ForEach(store.nodes.filter { liveNodeInteractionCoordinator.liveNodeIDs.contains($0.id) == live }) { node in
                 let names = accessibilityNames(node)
                 let center = store.viewport.canvasToScreen(CGPoint(x: node.frame.midX, y: node.frame.midY))
                 Color.clear
@@ -403,18 +404,6 @@ public struct FlowCanvas<
         #if os(iOS)
         .gesture(magnifyGesture)
         #endif
-        #if os(macOS)
-        .gesture(
-            SpatialTapGesture()
-                .modifiers(.command)
-                .onEnded { value in
-                    handleTap(at: value.location, isAdditive: true)
-                }
-        )
-        #endif
-        .onTapGesture { location in
-            handleTap(at: location, isAdditive: false)
-        }
         .onDisappear {
             viewportInteractionResetTask?.cancel()
             viewportInteractionResetTask = nil
@@ -494,7 +483,7 @@ public struct FlowCanvas<
                 layer: .background,
                 builders: selectionAccessoryBuilders
             )
-            hostView.overlay(alignment: .topLeading) { accessibleCards }
+            hostView.overlay(alignment: .topLeading) { accessibleCards(live: true) }
             LiveNodeOverlay(
                 store: store,
                 canvasSize: size,
@@ -578,7 +567,7 @@ public struct FlowCanvas<
                 layer: .background,
                 builders: selectionAccessoryBuilders
             )
-            hostView.overlay(alignment: .topLeading) { accessibleCards }
+            hostView.overlay(alignment: .topLeading) { accessibleCards(live: true) }
             LiveNodeOverlay(
                 store: store,
                 canvasSize: size,
@@ -1019,7 +1008,12 @@ public struct FlowCanvas<
                         store.cancelConnection()
                     }
                 case .none:
-                    break
+                    if case .consumed = pressedTarget {
+                        break
+                    }
+                    if hypot(value.translation.width, value.translation.height) < 3 {
+                        handleTap(at: value.startLocation, isAdditive: FlowSelectionModifier.isAdditiveSelectionActive)
+                    }
                 }
                 dragMode = .none
                 pressedTarget = nil
