@@ -73,6 +73,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     public var onNodesChange: (([NodeChange<Data>]) -> Void)?
     public var onEdgesChange: (([EdgeChange]) -> Void)?
+    /// The final positions of a completed move. Cancelled drags never call this.
+    public var onNodeDragEnded: (([String: CGPoint]) -> Void)?
+    /// Identifies an existing edge being rewired when a drag starts at a handle.
+    /// Leave nil for handles that always create new connections.
+    public var edgeBeingReconnected: ((String, String?) -> String?)?
     public var onConnect: ((ConnectionProposal) -> Void)?
     public var onNodeDoubleTap: ((String) -> Void)?
     public var onEdgeDoubleTap: ((String) -> Void)?
@@ -96,6 +101,78 @@ public final class FlowStore<Data: Sendable & Hashable> {
         self.configuration = configuration
         rebuildNodeLookup()
         rebuildConnectionLookup()
+    }
+
+    /// Refresh an open graph from its owner. Matching IDs keep selection, focus,
+    /// and active pointer tracking. This never emits edit commands or registers undo.
+    /// Both arrays describe the complete accepted graph in display order.
+    public func synchronize(nodes acceptedNodes: [FlowNode<Data>], edges acceptedEdges: [FlowEdge]) {
+        let nodeIDs = Set(acceptedNodes.map(\.id))
+        var moving = Set<String>()
+        var resizing = Set<String>()
+        switch activeInteraction {
+        case .draggingNodes(let ids):
+            if ids.isSubset(of: nodeIDs) { moving = ids } else { cancelNodeDrag() }
+        case .resizingNodes(let ids):
+            if ids.isSubset(of: nodeIDs) { resizing = ids } else { endResizeNodes() }
+        case .editingText(let id) where !nodeIDs.contains(id):
+            endTextEditing(nodeID: id)
+        default: break
+        }
+
+        var seen = Set<String>()
+        let nextNodes = acceptedNodes.compactMap { accepted -> FlowNode<Data>? in
+            guard seen.insert(accepted.id).inserted else { return nil }
+            var node = accepted
+            node.isSelected = selectedNodeIDs.contains(node.id)
+            node.isHovered = hoveredNodeID == node.id
+            node.isDropTarget = dropTargetNodeID == node.id
+            if let current = nodeLookup[node.id] {
+                if moving.contains(node.id) || resizing.contains(node.id) { node.position = current.position }
+                if resizing.contains(node.id) { node.size = current.size }
+            }
+            return node
+        }
+        if nodes != nextNodes {
+            nodes = nextNodes
+            rebuildNodeLookup()
+            selectedNodeIDs.formIntersection(nodeIDs)
+            for id in nodeSnapshots.keys where !nodeIDs.contains(id) { clearNodeSnapshot(for: id) }
+            for id in nodePositionAnimations.keys where !nodeIDs.contains(id) { nodePositionAnimations[id] = nil }
+            if let hoveredNodeID, !nodeIDs.contains(hoveredNodeID) { self.hoveredNodeID = nil }
+            if let dropTargetNodeID, !nodeIDs.contains(dropTargetNodeID) { self.dropTargetNodeID = nil }
+            if case .node(let id) = focusedTarget, !nodeIDs.contains(id) { clearFocus() }
+        }
+
+        var edgeIDs = Set<String>()
+        let nextEdges = acceptedEdges.compactMap { accepted -> FlowEdge? in
+            guard handleInfo(nodeID: accepted.sourceNodeID, handleID: accepted.sourceHandleID) != nil,
+                  handleInfo(nodeID: accepted.targetNodeID, handleID: accepted.targetHandleID) != nil,
+                  edgeIDs.insert(accepted.id).inserted else { return nil }
+            var edge = accepted
+            edge.isSelected = selectedEdgeIDs.contains(edge.id)
+            edge.isDropTarget = dropTargetEdgeID == edge.id
+            return edge
+        }
+        if edges != nextEdges {
+            edges = nextEdges
+            rebuildConnectionLookup()
+            selectedEdgeIDs.formIntersection(edgeIDs)
+            animatedEdgeIDs.formIntersection(edgeIDs)
+            if let dropTargetEdgeID, !edgeIDs.contains(dropTargetEdgeID) { self.dropTargetEdgeID = nil }
+            if case .edge(let id) = focusedTarget, !edgeIDs.contains(id) { clearFocus() }
+        }
+
+        if let draft = connectionDraft {
+            let source = handleInfo(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)
+            let targetRemoved = draft.targetNodeID.map {
+                handleInfo(nodeID: $0, handleID: draft.targetHandleID) == nil
+            } ?? false
+            if source == nil || (draft.sourceHandleID != nil && source?.type != draft.sourceHandleType)
+                || targetRemoved || draft.originalEdgeID.map({ !edgeIDs.contains($0) }) == true {
+                cancelConnection()
+            }
+        }
     }
 
     // MARK: - Hierarchy
@@ -481,6 +558,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             return endParentID != parentID
         }
         guard positionChanged || parentChanged else { return }
+        onNodeDragEnded?(endPositions)
         registerMoveUndo(
             from: session.startPositions,
             to: endPositions,
@@ -1453,6 +1531,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             targetHandleID: nil,
             currentPoint: .zero
         )
+        connectionDraft?.originalEdgeID = edgeBeingReconnected?(nodeID, handleID)
         activeInteraction = .connecting(sourceNodeID: nodeID, sourceHandleID: handleID)
     }
 
@@ -1733,7 +1812,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     private func isAncestor(_ ancestorID: String, of nodeID: String) -> Bool {
         var currentParentID = nodeLookup[nodeID]?.parentID
-        while let parentID = currentParentID {
+        var seen = Set<String>()
+        while let parentID = currentParentID, seen.insert(parentID).inserted {
             if parentID == ancestorID {
                 return true
             }
@@ -1892,7 +1972,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
 // MARK: - ConnectionDraft
 
-public struct ConnectionDraft {
+public struct ConnectionDraft: Equatable, Sendable {
+    public var originalEdgeID: String?
     public var sourceNodeID: String
     public var sourceHandleID: String?
     public var sourceHandleType: HandleType

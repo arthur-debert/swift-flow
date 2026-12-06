@@ -389,10 +389,10 @@ public struct FlowCanvas<
         }
         .focusable()
         .onAppear {
-            store.undoManager = undoManager
+            store.undoManager = store.configuration.usesWindowUndoManager ? undoManager : nil
         }
         .onChange(of: undoManager) { _, newValue in
-            store.undoManager = newValue
+            store.undoManager = store.configuration.usesWindowUndoManager ? newValue : nil
         }
         .onChange(of: displayScale) { oldScale, newScale in
             guard oldScale != newScale else { return }

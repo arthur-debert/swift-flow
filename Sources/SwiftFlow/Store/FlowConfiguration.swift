@@ -10,6 +10,8 @@ public struct FlowConfiguration: Sendable {
     public var minZoom: CGFloat
     public var maxZoom: CGFloat
     public var connectionValidator: (any ConnectionValidating)?
+    /// Let the canvas register graph edits with the window undo manager.
+    public var usesWindowUndoManager = true
     public var panEnabled: Bool
     public var zoomEnabled: Bool
     public var selectionEnabled: Bool
