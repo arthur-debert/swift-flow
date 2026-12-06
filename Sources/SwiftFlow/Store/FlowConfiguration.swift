@@ -14,6 +14,8 @@ public struct FlowConfiguration: Sendable {
     public var usesWindowUndoManager = true
     public var panEnabled: Bool
     public var zoomEnabled: Bool
+    /// Whether starting a card move or connection drag selects its source card.
+    public var selectsNodeOnDrag = true
     public var selectionEnabled: Bool
     public var multiSelectionEnabled: Bool
 

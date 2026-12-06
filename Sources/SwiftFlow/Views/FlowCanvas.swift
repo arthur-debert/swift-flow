@@ -276,6 +276,7 @@ public struct FlowCanvas<
     // MARK: - Drag State
 
     @State private var dragMode: CanvasDragMode = .none
+    @State private var pressedTarget: CanvasPressTarget?
     #if os(macOS)
     @State private var pushedDragCursor: DragCursorKind?
     #endif
@@ -361,7 +362,7 @@ public struct FlowCanvas<
                 }
             }
         }
-        .gesture(primaryDragGesture)
+        .simultaneousGesture(primaryDragGesture)
         #if os(iOS)
         .gesture(magnifyGesture)
         #endif
@@ -382,6 +383,9 @@ public struct FlowCanvas<
             viewportInteractionResetTask = nil
             isViewportInteracting = false
             store.cancelNodeDrag()
+            store.cancelConnection()
+            pressedTarget = nil
+            dragMode = .none
 
             #if os(macOS)
             releaseDragCursorIfNeeded()
@@ -896,30 +900,40 @@ public struct FlowCanvas<
     // MARK: - Gestures
 
     private var primaryDragGesture: some Gesture {
-        DragGesture(minimumDistance: 3)
+        DragGesture(minimumDistance: 0)
             .onChanged { value in
+                if pressedTarget == nil {
+                    let start = store.viewport.screenToCanvas(value.startLocation)
+                    if let handle = store.hitTestHandle(at: start) {
+                        let edgeID = store.edgeBeingReconnected?(handle.nodeID, handle.handleID)
+                        pressedTarget = .handle(handle, edgeID: edgeID)
+                    } else if let nodeID = store.hitTestNode(at: start) {
+                        pressedTarget = .node(nodeID)
+                    } else {
+                        pressedTarget = .canvas(start)
+                    }
+                }
                 if case .none = dragMode {
-                    let canvasPoint = store.viewport.screenToCanvas(value.startLocation)
-
-                    if let handleHit = store.hitTestHandle(at: canvasPoint) {
-                        dragMode = .connection(handleHit)
-                        store.beginConnection(
-                            nodeID: handleHit.nodeID,
-                            handleID: handleHit.handleID,
-                            handleType: handleHit.handleType,
-                            handlePosition: handleHit.handlePosition
-                        )
-                    } else if let nodeID = store.hitTestNode(at: canvasPoint) {
-                        guard store.beginNodeDragFromPointer(nodeID, mode: .replace) else {
-                            dragMode = .none
-                            return
-                        }
+                    guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
+                    let target = pressedTarget
+                    pressedTarget = .consumed
+                    switch target {
+                    case .handle(let hit, let edgeID):
+                        guard store.handleInfo(nodeID: hit.nodeID, handleID: hit.handleID)?.type == hit.handleType,
+                              store.edgeBeingReconnected?(hit.nodeID, hit.handleID) == edgeID else { return }
+                        dragMode = .connection(hit)
+                        store.beginConnection(nodeID: hit.nodeID, handleID: hit.handleID,
+                                              handleType: hit.handleType, handlePosition: hit.handlePosition)
+                    case .node(let id):
+                        guard store.beginNodeDragFromPointer(id, mode: .replace) else { return }
                         dragMode = .nodeMove
-                    } else if store.configuration.selectionEnabled,
-                              store.configuration.multiSelectionEnabled {
-                        let canvasStart = store.viewport.screenToCanvas(value.startLocation)
-                        dragMode = .selection(origin: canvasStart)
+                    case .canvas(let origin):
+                        guard store.configuration.selectionEnabled,
+                              store.configuration.multiSelectionEnabled else { return }
+                        dragMode = .selection(origin: origin)
                         store.beginSelectionRect()
+                    case .consumed, nil:
+                        return
                     }
                 }
 
@@ -970,6 +984,7 @@ public struct FlowCanvas<
                     break
                 }
                 dragMode = .none
+                pressedTarget = nil
 
                 #if os(macOS)
                 syncDragCursor(for: dragMode)
@@ -1306,6 +1321,14 @@ public struct FlowCanvas<
 }
 
 // MARK: - CanvasDragMode
+
+/// Remember what was pressed while waiting for enough movement to start a drag.
+private enum CanvasPressTarget {
+    case handle(HandleHitResult, edgeID: String?)
+    case node(String)
+    case canvas(CGPoint)
+    case consumed
+}
 
 private enum CanvasDragMode {
     case none

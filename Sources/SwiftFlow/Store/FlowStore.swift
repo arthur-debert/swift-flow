@@ -1089,10 +1089,12 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     public func beginNodeDragFromPointer(_ nodeID: String, mode: FlowSelectionMode) -> Bool {
         guard mode == .replace else { return false }
-        if selectedNodeIDs.contains(nodeID) {
-            focusNode(nodeID)
-        } else {
-            selectNode(nodeID)
+        if configuration.selectsNodeOnDrag {
+            if selectedNodeIDs.contains(nodeID) {
+                focusNode(nodeID)
+            } else {
+                selectNode(nodeID)
+            }
         }
         beginNodeDrag(nodeID)
         return isNodeDragging
@@ -1527,7 +1529,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     func beginConnection(nodeID: String, handleID: String?, handleType: HandleType, handlePosition: HandlePosition) {
         guard connectionDraft == nil else { return }
-        selectNode(nodeID)
+        if configuration.selectsNodeOnDrag { selectNode(nodeID) }
         connectionDraft = ConnectionDraft(
             sourceNodeID: nodeID,
             sourceHandleID: handleID,

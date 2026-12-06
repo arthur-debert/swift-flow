@@ -44,6 +44,18 @@ struct FlowStoreSynchronizationTests {
         #expect(store.focusedTarget == nil)
     }
 
+    @Test func movingAnotherCardKeepsTheInspectorSelection() {
+        var config = FlowConfiguration()
+        config.selectsNodeOnDrag = false
+        let store = FlowStore(nodes: [a, b], configuration: config)
+        store.selectNode(b.id)
+        #expect(store.beginNodeDragFromPointer(a.id, mode: .replace))
+        #expect(store.selectedNodeIDs == [b.id])
+        store.endNodeDrag()
+        store.beginConnection(nodeID: a.id, handleID: "source", handleType: .source, handlePosition: .bottom)
+        #expect(store.selectedNodeIDs == [b.id])
+    }
+
     @Test(arguments: ["source port", "target port", "original wire", "target node"])
     func deletedWireDependencyCancelsDrop(_ removed: String) {
         let store = FlowStore(nodes: [a, b], edges: [edge])
