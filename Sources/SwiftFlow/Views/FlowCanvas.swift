@@ -275,10 +275,10 @@ public struct FlowCanvas<
 
     // MARK: - Drag State
 
-    @FocusState private var canvasHasKeyboardFocus: Bool
     @State private var dragMode: CanvasDragMode = .none
     @State private var pressedTarget: CanvasPressTarget?
     #if os(macOS)
+    @State private var keyboardFocus = CanvasKeyboardFocus()
     @State private var pushedDragCursor: DragCursorKind?
     #endif
 
@@ -393,12 +393,6 @@ public struct FlowCanvas<
             #endif
         }
         .focusable()
-        .focused($canvasHasKeyboardFocus)
-        #if os(macOS)
-        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-            handleKeyDown(51) ? .handled : .ignored
-        }
-        #endif
         .onAppear {
             store.undoManager = store.configuration.usesWindowUndoManager ? undoManager : nil
         }
@@ -423,6 +417,7 @@ public struct FlowCanvas<
         }
         #if os(macOS)
         let hostView = CanvasHostView(
+            keyboardFocus: keyboardFocus,
             onScroll: { delta, location in
                 let wasViewportInteracting = isViewportInteracting
                 guard store.configuration.panEnabled else {
@@ -1018,7 +1013,9 @@ public struct FlowCanvas<
     // MARK: - Tap
 
     private func handleTap(at location: CGPoint, isAdditive: Bool = false) {
-        canvasHasKeyboardFocus = true
+        #if os(macOS)
+        keyboardFocus.focus()
+        #endif
         let canvasPoint = store.viewport.screenToCanvas(location)
 
         // Determine tap target via hit testing
