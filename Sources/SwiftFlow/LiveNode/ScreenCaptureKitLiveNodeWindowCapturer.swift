@@ -44,7 +44,11 @@ final class ScreenCaptureKitLiveNodeWindowCapturer: LiveNodeWindowCapturing {
         for attempt in 0..<10 {
             let content: SCShareableContent
             do {
-                content = try await SCShareableContent.current
+                if #available(macOS 14.4, *) {
+                    content = try await SCShareableContent.currentProcess
+                } else {
+                    content = try await SCShareableContent.current
+                }
             } catch {
                 throw LiveNodeSnapshotCaptureError.underlying(error)
             }

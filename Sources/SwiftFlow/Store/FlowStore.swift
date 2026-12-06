@@ -75,9 +75,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
     public var onEdgesChange: (([EdgeChange]) -> Void)?
     /// The final positions of a completed move. Cancelled drags never call this.
     public var onNodeDragEnded: (([String: CGPoint]) -> Void)?
-    /// Identifies an existing edge being rewired when a drag starts at a handle.
-    /// Leave nil for handles that always create new connections.
-    public var edgeBeingReconnected: ((String, String?) -> String?)?
     public var onConnect: ((ConnectionProposal) -> Void)?
     public var onNodeDoubleTap: ((String) -> Void)?
     public var onEdgeDoubleTap: ((String) -> Void)?
@@ -107,7 +104,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// Refresh an open graph from its owner. Matching IDs keep selection, focus,
     /// and active pointer tracking. This never emits edit commands or registers undo.
     /// Both arrays describe the complete accepted graph in display order.
-    public func synchronize(nodes acceptedNodes: [FlowNode<Data>], edges acceptedEdges: [FlowEdge]) {
+    @discardableResult
+    public func synchronize(nodes acceptedNodes: [FlowNode<Data>], edges acceptedEdges: [FlowEdge]) -> [GraphSynchronizationIssue] {
+        var issues: [GraphSynchronizationIssue] = []
         let nodeIDs = Set(acceptedNodes.map(\.id))
         var moving = Set<String>()
         var resizing = Set<String>()
@@ -123,7 +122,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
         var seen = Set<String>()
         let nextNodes = acceptedNodes.compactMap { accepted -> FlowNode<Data>? in
-            guard seen.insert(accepted.id).inserted else { return nil }
+            guard seen.insert(accepted.id).inserted else {
+                issues.append(.duplicateNode(accepted.id))
+                return nil
+            }
             var node = accepted
             node.isSelected = selectedNodeIDs.contains(node.id)
             node.isHovered = hoveredNodeID == node.id
@@ -131,6 +133,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             if let current = nodeLookup[node.id] {
                 if moving.contains(node.id) || resizing.contains(node.id) { node.position = current.position }
                 if resizing.contains(node.id) { node.size = current.size }
+                if node.position != current.position { nodePositionAnimations[node.id] = nil }
             }
             return node
         }
@@ -154,8 +157,14 @@ public final class FlowStore<Data: Sendable & Hashable> {
         var edgeIDs = Set<String>()
         let nextEdges = acceptedEdges.compactMap { accepted -> FlowEdge? in
             guard handleInfo(nodeID: accepted.sourceNodeID, handleID: accepted.sourceHandleID) != nil,
-                  handleInfo(nodeID: accepted.targetNodeID, handleID: accepted.targetHandleID) != nil,
-                  edgeIDs.insert(accepted.id).inserted else { return nil }
+                  handleInfo(nodeID: accepted.targetNodeID, handleID: accepted.targetHandleID) != nil else {
+                issues.append(.missingEndpoint(edgeID: accepted.id))
+                return nil
+            }
+            guard edgeIDs.insert(accepted.id).inserted else {
+                issues.append(.duplicateEdge(accepted.id))
+                return nil
+            }
             var edge = accepted
             edge.isSelected = selectedEdgeIDs.contains(edge.id)
             edge.isDropTarget = dropTargetEdgeID == edge.id
@@ -170,16 +179,26 @@ public final class FlowStore<Data: Sendable & Hashable> {
             if case .edge(let id) = focusedTarget, !edgeIDs.contains(id) { clearFocus() }
         }
 
+        if let press = pendingConnectionPress,
+           handleInfo(nodeID: press.nodeID, handleID: press.handleID)?.type != press.handleType
+            || !pressedEdgeIDs.isSubset(of: edgeIDs) {
+            pendingConnectionPress = nil
+        }
+
         if let draft = connectionDraft {
             let source = handleInfo(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)
             let targetRemoved = draft.targetNodeID.map {
                 handleInfo(nodeID: $0, handleID: draft.targetHandleID) == nil
             } ?? false
             if source == nil || (draft.sourceHandleID != nil && source?.type != draft.sourceHandleType)
-                || targetRemoved || draft.originalEdgeID.map({ !edgeIDs.contains($0) }) == true {
+                || !draft.originalEdgeIDs.isSubset(of: edgeIDs) || (targetRemoved && configuration.cancelsDragOnHoveredPortRemoval) {
                 cancelConnection()
+            } else if targetRemoved {
+                connectionDraft?.targetNodeID = nil
+                connectionDraft?.targetHandleID = nil
             }
         }
+        return issues
     }
 
     // MARK: - Hierarchy
@@ -220,6 +239,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
         padding: CGFloat = 24,
         zIndex: Int? = nil
     ) -> FlowNode<Data>? {
+        guard configuration.graphOwner == .store else { return nil }
         guard nodeLookup[id] == nil else { return nil }
         let rootSelectedNodeIDs = topLevelNodeIDs(from: selectedNodeIDs)
         guard !rootSelectedNodeIDs.isEmpty else { return nil }
@@ -271,6 +291,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Node Operations
 
     public func addNode(_ node: FlowNode<Data>) {
+        guard configuration.graphOwner == .store else { return }
         guard nodeLookup[node.id] == nil else { return }
         guard isValidNodeParent(node.parentID, for: node.id) else { return }
         nodes.append(node)
@@ -284,6 +305,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     public func removeNode(_ nodeID: String) {
+        guard configuration.graphOwner == .store else { return }
         let nodeIDsToRemove = nodeIDsIncludingDescendants(of: nodeID)
         guard !nodeIDsToRemove.isEmpty else { return }
 
@@ -320,9 +342,15 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if dropTargetNodeID.map({ nodeIDsToRemove.contains($0) }) == true {
             dropTargetNodeID = nil
         }
-        if let draft = connectionDraft,
-           nodeIDsToRemove.contains(draft.sourceNodeID) || draft.targetNodeID.map(nodeIDsToRemove.contains) == true {
-            cancelConnection()
+        if let draft = connectionDraft {
+            let lostTarget = draft.targetNodeID.map(nodeIDsToRemove.contains) == true
+            if nodeIDsToRemove.contains(draft.sourceNodeID) || (lostTarget && configuration.cancelsDragOnHoveredPortRemoval)
+                || cascadedEdges.contains(where: { draft.originalEdgeIDs.contains($0.id) }) {
+                cancelConnection()
+            } else if lostTarget {
+                connectionDraft?.targetNodeID = nil
+                connectionDraft?.targetHandleID = nil
+            }
         }
         if nodeIDsToRemove.contains(where: activeInteractionContainsNode) {
             activeInteraction = nil
@@ -366,6 +394,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     @discardableResult
     public func ungroupNode(_ nodeID: String) -> Bool {
+        guard configuration.graphOwner == .store else { return false }
         guard let groupNode = nodeLookup[nodeID] else { return false }
 
         let replacementParentID = groupNode.parentID
@@ -455,6 +484,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     public func moveNode(_ nodeID: String, to position: CGPoint) {
+        guard configuration.graphOwner == .store else { return }
+        applyPosition(nodeID, to: position)
+    }
+
+    private func applyPosition(_ nodeID: String, to position: CGPoint) {
         nodePositionAnimations.removeValue(forKey: nodeID)
         let snapped = configuration.snapped(position)
         guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
@@ -464,6 +498,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     public func updateNode(_ nodeID: String, _ transform: (inout FlowNode<Data>) -> Void) {
+        guard configuration.graphOwner == .store else { return }
         guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         let oldZIndex = nodes[index].zIndex
         let oldParentID = nodes[index].parentID
@@ -480,6 +515,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     public func updateNodeSize(_ nodeID: String, size: CGSize) {
+        guard configuration.graphOwner == .store else { return }
         guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         let oldSize = nodes[index].size
         nodes[index].size = size
@@ -540,7 +576,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     private func completeNodeDrag(_ session: NodeDragSession) -> [String: CGPoint]? {
-        reconcileDraggedNodeParents(for: session)
+        if configuration.graphOwner == .store { reconcileDraggedNodeParents(for: session) }
 
         var endPositions: [String: CGPoint] = [:]
         for (nodeID, _) in session.startPositions {
@@ -682,7 +718,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
         let dx = translation.width / zoom
         let dy = translation.height / zoom
         for (nodeID, start) in session.startPositions {
-            moveNode(nodeID, to: CGPoint(
+            applyPosition(nodeID, to: CGPoint(
                 x: start.x + dx,
                 y: start.y + dy
             ))
@@ -773,6 +809,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Delete Selection
 
     public func deleteSelection() {
+        guard configuration.graphOwner == .store else { return }
         let rootSelectedNodeIDs = Set(nodes.filter { selectedNodeIDs.contains($0.id) }.map(\.id))
         var nodeIDsToRemove = rootSelectedNodeIDs
         for nodeID in rootSelectedNodeIDs {
@@ -841,6 +878,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Edge Operations
 
     public func addEdge(_ edge: FlowEdge) {
+        guard configuration.graphOwner == .store else { return }
         guard !edges.contains(where: { $0.id == edge.id }) else { return }
         guard nodeLookup[edge.sourceNodeID] != nil,
               nodeLookup[edge.targetNodeID] != nil else { return }
@@ -856,8 +894,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     public func removeEdge(_ edgeID: String) {
+        guard configuration.graphOwner == .store else { return }
         let capturedEdge = edges.first { $0.id == edgeID }
-        if connectionDraft?.originalEdgeID == edgeID { cancelConnection() }
+        if connectionDraft?.originalEdgeIDs.contains(edgeID) == true { cancelConnection() }
 
         edges.removeAll { $0.id == edgeID }
         rebuildConnectionLookup()
@@ -887,6 +926,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// Update a single edge's structural properties in-place.
     /// Undo is registered automatically. Topology-related lookups are rebuilt only when necessary.
     public func updateEdge(_ edgeID: String, _ transform: (inout FlowEdge) -> Void) {
+        guard configuration.graphOwner == .store else { return }
         guard let index = edges.firstIndex(where: { $0.id == edgeID }) else { return }
         let old = edges[index]
         transform(&edges[index])
@@ -908,6 +948,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     /// Update multiple edges in a single batch. Only triggers one lookup rebuild and one callback.
     public func updateEdges(_ transform: (inout FlowEdge) -> Void) {
+        guard configuration.graphOwner == .store else { return }
         var anyTopologyChanged = false
         var changes: [EdgeChange] = []
         var oldSnapshots: [(String, FlowEdge)] = []
@@ -1403,6 +1444,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     /// Animates multiple node positions simultaneously.
     public func setNodePositions(_ positions: [String: CGPoint], animation: FlowAnimation) {
+        guard configuration.graphOwner == .store else { return }
         let timing = animation.timing
 
         for (nodeID, targetPos) in positions {
@@ -1527,7 +1569,36 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     // MARK: - Connection Draft
 
-    func beginConnection(nodeID: String, handleID: String?, handleType: HandleType, handlePosition: HandlePosition) {
+    private var pendingConnectionPress: HandleHitResult?
+    private var pressedEdgeIDs = Set<String>()
+
+    private func incomingEdgeIDs(nodeID: String, handleID: String?, type: HandleType) -> Set<String> {
+        guard type == .target, configuration.tracksIncomingEdgesDuringDrag else { return [] }
+        return Set(edgesForNode(nodeID).filter {
+            $0.targetNodeID == nodeID && $0.targetHandleID == handleID
+        }.map(\.id))
+    }
+
+    func prepareConnectionPress(_ hit: HandleHitResult) {
+        pendingConnectionPress = hit
+        pressedEdgeIDs = incomingEdgeIDs(nodeID: hit.nodeID, handleID: hit.handleID, type: hit.handleType)
+    }
+
+    func clearConnectionPress() {
+        pendingConnectionPress = nil
+        pressedEdgeIDs.removeAll()
+    }
+
+    func beginPressedConnection() {
+        guard let hit = pendingConnectionPress,
+              handleInfo(nodeID: hit.nodeID, handleID: hit.handleID)?.type == hit.handleType,
+              pressedEdgeIDs.isSubset(of: incomingEdgeIDs(nodeID: hit.nodeID, handleID: hit.handleID, type: hit.handleType)) else { return }
+        beginConnection(nodeID: hit.nodeID, handleID: hit.handleID, handleType: hit.handleType,
+                        handlePosition: hit.handlePosition, originalEdges: pressedEdgeIDs)
+        clearConnectionPress()
+    }
+
+    func beginConnection(nodeID: String, handleID: String?, handleType: HandleType, handlePosition: HandlePosition, originalEdges: Set<String>? = nil) {
         guard connectionDraft == nil else { return }
         if configuration.selectsNodeOnDrag { selectNode(nodeID) }
         connectionDraft = ConnectionDraft(
@@ -1539,7 +1610,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             targetHandleID: nil,
             currentPoint: .zero
         )
-        connectionDraft?.originalEdgeID = edgeBeingReconnected?(nodeID, handleID)
+        connectionDraft?.originalEdgeIDs = originalEdges ?? incomingEdgeIDs(nodeID: nodeID, handleID: handleID, type: handleType)
         activeInteraction = .connecting(sourceNodeID: nodeID, sourceHandleID: handleID)
         if let connectionDraft { onConnectionDrag?(.began(connectionDraft)) }
     }
@@ -1572,8 +1643,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
         let validator = configuration.connectionValidator ?? DefaultConnectionValidator()
         connectionDraft = nil
         clearActiveInteractionIfConnecting()
-        onConnectionDrag?(.ended(proposal))
-        if validator.validate(proposal) {
+        let accepted = validator.validate(proposal)
+        onConnectionDrag?(.ended(proposal, accepted: accepted))
+        if accepted {
             onConnect?(proposal)
         } else {
             onConnectionRejected?(proposal)
@@ -1724,7 +1796,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Undo Helpers
 
     private func registerUndo(actionName: String, handler: @escaping @MainActor @Sendable (FlowStore) -> Void) {
-        guard !isUndoRegistrationDisabled, let undoManager else { return }
+        guard configuration.graphOwner == .store, !isUndoRegistrationDisabled, let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated { handler(target) }
         }
@@ -1988,12 +2060,12 @@ public final class FlowStore<Data: Sendable & Hashable> {
 public enum ConnectionDragEvent: Sendable, Equatable {
     case began(ConnectionDraft)
     case moved(ConnectionDraft)
-    case ended(ConnectionProposal)
+    case ended(ConnectionProposal, accepted: Bool)
     case cancelled(ConnectionDraft)
 }
 
 public struct ConnectionDraft: Equatable, Sendable {
-    public var originalEdgeID: String?
+    public internal(set) var originalEdgeIDs: Set<String> = []
     public var sourceNodeID: String
     public var sourceHandleID: String?
     public var sourceHandleType: HandleType
@@ -2066,6 +2138,7 @@ extension FlowStore where Data: Codable {
     }
 
     public func load(_ document: FlowDocument<Data>) {
+        guard configuration.graphOwner == .store else { return }
         animationTask?.cancel()
         animationTask = nil
         viewportAnimations = (nil, nil, nil)

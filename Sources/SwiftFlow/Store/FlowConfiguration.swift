@@ -1,5 +1,16 @@
 import Foundation
 
+public enum GraphOwner: Sendable {
+    case store
+    case host
+}
+
+public enum GraphSynchronizationIssue: Equatable, Sendable {
+    case duplicateNode(String)
+    case duplicateEdge(String)
+    case missingEndpoint(edgeID: String)
+}
+
 public struct FlowConfiguration: Sendable {
 
     public var defaultEdgePathType: EdgePathType
@@ -10,8 +21,10 @@ public struct FlowConfiguration: Sendable {
     public var minZoom: CGFloat
     public var maxZoom: CGFloat
     public var connectionValidator: (any ConnectionValidating)?
-    /// Let the canvas register graph edits with the window undo manager.
-    public var usesWindowUndoManager = true
+    public var graphOwner: GraphOwner = .store
+    /// Occupied input handles can represent an existing connection during a drag.
+    public var tracksIncomingEdgesDuringDrag = true
+    public var cancelsDragOnHoveredPortRemoval = false
     public var panEnabled: Bool
     public var zoomEnabled: Bool
     /// Whether starting a card move or connection drag selects its source card.

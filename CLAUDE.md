@@ -5,7 +5,7 @@ Canvas-based flow diagram library for SwiftUI (iOS 26+ / macOS 14+).
 ## Architecture
 
 - **Rendering**: Single `Canvas` + `GraphicsContext` — edges are batch-drawn via `context.stroke()`, nodes via `resolveSymbol()`
-- **State**: `FlowStore<Data>` is `@Observable` + `@MainActor`, single source of truth
+- **State**: `FlowStore<Data>` is `@Observable` + `@MainActor`, owns canvas interaction state. With graphOwner set to .host, the host supplies document edits through synchronize(nodes:edges:)
 - **Extensibility**: `@ViewBuilder` closures for custom node/edge views, `EdgePathCalculating` for edge routing
 
 ## Key Conventions

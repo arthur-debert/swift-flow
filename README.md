@@ -44,6 +44,14 @@ struct ContentView: View {
 
 This renders two nodes connected by a bezier edge. Nodes are draggable, the canvas supports pan and zoom out of the box.
 
+## Editing a graph owned by the host
+
+When a document can change outside the canvas, create one `FlowStore` per document with `configuration.graphOwner = .host`. Send connection proposals (`onConnect`), completed card moves (`onNodeDragEnded`), and delete requests (`deleteAction`) to the document. Apply each accepted graph with `store.synchronize(nodes:edges:)`. The returned array identifies duplicate IDs and edges with missing endpoints. The host handles document undo. Direct graph mutations such as `deleteSelection()` have no effect in this mode.
+
+SwiftFlow matches the supplied records by ID and keeps the camera, selection, and ongoing drags. If the pressed port or an incoming edge present at press time disappears, SwiftFlow cancels that wire drag. Set `tracksIncomingEdgesDuringDrag` to false for inputs where dragging always adds another edge. Losing the port under the pointer clears the hover target and lets the drag continue. Set `cancelsDragOnHoveredPortRemoval` to true to cancel it instead.
+
+Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
+
 ## Core Concepts
 
 ### FlowStore
