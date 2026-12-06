@@ -328,28 +328,31 @@ public struct FlowCanvas<
     public var body: some View {
         GeometryReader { geometry in
             canvasBody(in: geometry.size)
-                .overlay(alignment: .topLeading) {
-                    if let accessibilityNames {
-                        ForEach(store.nodes) { node in
-                            let names = accessibilityNames(node)
-                            let center = store.viewport.canvasToScreen(CGPoint(x: node.frame.midX, y: node.frame.midY))
-                            Color.clear
-                                .frame(width: node.size.width * store.viewport.zoom, height: node.size.height * store.viewport.zoom)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(names.label)
-                                .accessibilityIdentifier(names.identifier)
-                                .accessibilityAddTraits(node.isSelected ? [.isButton, .isSelected] : .isButton)
-                                .accessibilityAction {
-                                    store.selectNode(node.id)
-                                    #if os(macOS)
-                                    keyboardFocus.focus()
-                                    #endif
-                                }
-                                .position(center)
-                                .allowsHitTesting(false)
-                        }
+        }
+    }
+
+    // Place accessible card buttons behind live controls so assistive input at
+    // a field or slider reaches that control.
+    @ViewBuilder private var accessibleCards: some View {
+        if let accessibilityNames {
+            ForEach(store.nodes) { node in
+                let names = accessibilityNames(node)
+                let center = store.viewport.canvasToScreen(CGPoint(x: node.frame.midX, y: node.frame.midY))
+                Color.clear
+                    .frame(width: node.size.width * store.viewport.zoom, height: node.size.height * store.viewport.zoom)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(names.label)
+                    .accessibilityIdentifier(names.identifier)
+                    .accessibilityAddTraits(node.isSelected ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction {
+                        store.selectNode(node.id)
+                        #if os(macOS)
+                        keyboardFocus.focus()
+                        #endif
                     }
-                }
+                    .position(center)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -491,7 +494,7 @@ public struct FlowCanvas<
                 layer: .background,
                 builders: selectionAccessoryBuilders
             )
-            hostView
+            hostView.overlay(alignment: .topLeading) { accessibleCards }
             LiveNodeOverlay(
                 store: store,
                 canvasSize: size,
@@ -575,7 +578,7 @@ public struct FlowCanvas<
                 layer: .background,
                 builders: selectionAccessoryBuilders
             )
-            hostView
+            hostView.overlay(alignment: .topLeading) { accessibleCards }
             LiveNodeOverlay(
                 store: store,
                 canvasSize: size,
