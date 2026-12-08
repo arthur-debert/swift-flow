@@ -9,7 +9,7 @@ Edges are batch-drawn via `GraphicsContext` for performance. Nodes are rendered 
 ## Requirements
 
 - Swift 6.2+
-- iOS 26+ / macOS 26+
+- iOS 26+ / macOS 14+
 
 ## Installation
 
@@ -43,6 +43,14 @@ struct ContentView: View {
 ```
 
 This renders two nodes connected by a bezier edge. Nodes are draggable, the canvas supports pan and zoom out of the box.
+
+## Editing a graph owned by the host
+
+When a document can change outside the canvas, create one `FlowStore` per document with `configuration.graphOwner = .host`. Send connection proposals (`onConnect`), completed card moves (`onNodeDragEnded`), and delete requests (`deleteAction`) to the document. Apply each accepted graph with `store.synchronize(nodes:edges:)`. The returned array identifies duplicate IDs and edges with missing endpoints. The host handles document undo. Direct graph mutations such as `deleteSelection()` have no effect in this mode.
+
+SwiftFlow matches the supplied records by ID and keeps the camera, selection, and ongoing drags. If the pressed port or an incoming edge present at press time disappears, SwiftFlow cancels that wire drag. Set `tracksIncomingEdgesDuringDrag` to false for inputs where dragging always adds another edge. Losing the port under the pointer clears the hover target and lets the drag continue. Set `cancelsDragOnHoveredPortRemoval` to true to cancel it instead.
+
+Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
 
 ## Core Concepts
 
@@ -97,6 +105,28 @@ Default handles are `target` at top and `source` at bottom (vertical flow). Over
 let horizontalHandles = [
     HandleDeclaration(id: "target", type: .target, position: .left),
     HandleDeclaration(id: "source", type: .source, position: .right),
+]
+```
+
+`position` determines the direction used to route an edge away from its
+handle. Set `normalizedLocation` when several handles need distinct locations
+on the same side of a node. Coordinates are proportional to the node's size;
+`(0, 0)` is its top-leading corner and `(1, 1)` is its bottom-trailing corner.
+
+```swift
+let portHandles = [
+    HandleDeclaration(
+        id: "port-1",
+        type: .source,
+        position: .bottom,
+        normalizedLocation: NormalizedHandleLocation(x: 0.25, y: 1)
+    ),
+    HandleDeclaration(
+        id: "port-2",
+        type: .source,
+        position: .bottom,
+        normalizedLocation: NormalizedHandleLocation(x: 0.75, y: 1)
+    ),
 ]
 ```
 

@@ -12,7 +12,18 @@ enum CanvasDropEvent {
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+final class CanvasKeyboardFocus {
+    weak var view: NSView?
+
+    func focus() {
+        guard let view else { return }
+        view.window?.makeFirstResponder(view)
+    }
+}
+
 struct CanvasHostView<Content: View>: NSViewRepresentable {
+    let keyboardFocus: CanvasKeyboardFocus
 
     let onScroll: @MainActor (CGSize, CGPoint) -> Void
     let onMagnify: @MainActor (CGFloat, CGPoint) -> Void
@@ -25,6 +36,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CanvasNSHostView<Content> {
         let hostView = CanvasNSHostView<Content>()
+        keyboardFocus.view = hostView
         hostView.onScroll = onScroll
         hostView.onMagnify = onMagnify
         hostView.cursorAt = cursorAt

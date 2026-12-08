@@ -55,6 +55,7 @@ struct FlowNodeTests {
                     id: "source",
                     type: .source,
                     position: .center,
+                    normalizedLocation: NormalizedHandleLocation(x: 0.2, y: 0.75),
                     connectionStartArea: .nodeBorder(width: 6),
                     connectionTargetArea: .disabled
                 ),
@@ -72,6 +73,15 @@ struct FlowNodeTests {
         let decoder = JSONDecoder()
         let decoded = try decoder.decode(FlowNode<String>.self, from: data)
         #expect(decoded == node)
+    }
+
+    @Test("Handle declarations decode documents without normalized locations")
+    func handleDeclarationDecodesLegacyDocument() throws {
+        let data = Data(#"{"id":"source","type":"source","position":"bottom"}"#.utf8)
+
+        let decoded = try JSONDecoder().decode(HandleDeclaration.self, from: data)
+
+        #expect(decoded.normalizedLocation == nil)
     }
 
     @Test("Codable excludes isHovered")

@@ -6,7 +6,7 @@ let package = Package(
     name: "SwiftFlow",
     platforms: [
         .iOS(.v26),
-        .macOS(.v26)
+        .macOS(.v14)
     ],
     products: [
         .library(

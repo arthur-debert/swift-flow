@@ -25,6 +25,53 @@ struct FlowStoreHandleHitAreaTests {
         #expect(info.position == .center)
     }
 
+    @Test("Normalized handle locations resolve within the node frame")
+    func normalizedHandleLocationResolvesWithinNodeFrame() throws {
+        let store = FlowStore<String>()
+        store.addNode(FlowNode(
+            id: "node",
+            position: CGPoint(x: 20, y: 40),
+            size: CGSize(width: 100, height: 60),
+            data: "Node",
+            handles: [
+                HandleDeclaration(
+                    id: "source",
+                    type: .source,
+                    position: .bottom,
+                    normalizedLocation: NormalizedHandleLocation(x: 0.25, y: 1)
+                )
+            ]
+        ))
+
+        let info = try #require(store.handleInfo(nodeID: "node", handleID: "source"))
+
+        #expect(info.point == CGPoint(x: 45, y: 100))
+        #expect(info.position == .bottom)
+    }
+
+    @Test("Point hit testing uses a normalized handle location")
+    func pointHitTestingUsesNormalizedHandleLocation() {
+        let store = FlowStore<String>()
+        store.addNode(FlowNode(
+            id: "node",
+            position: CGPoint(x: 20, y: 40),
+            size: CGSize(width: 100, height: 60),
+            data: "Node",
+            handles: [
+                HandleDeclaration(
+                    id: "source",
+                    type: .source,
+                    position: .bottom,
+                    normalizedLocation: NormalizedHandleLocation(x: 0.25, y: 1),
+                    connectionStartArea: .point(radius: 5)
+                )
+            ]
+        ))
+
+        #expect(store.hitTestHandle(at: CGPoint(x: 45, y: 100))?.handleID == "source")
+        #expect(store.hitTestHandle(at: CGPoint(x: 70, y: 100)) == nil)
+    }
+
     @Test("Connection start area can be limited to the node border band")
     func connectionStartAreaCanUseNodeBorderBand() {
         let store = FlowStore<String>()

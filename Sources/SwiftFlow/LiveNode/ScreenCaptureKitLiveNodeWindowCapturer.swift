@@ -11,20 +11,19 @@ final class ScreenCaptureKitLiveNodeWindowCapturer: LiveNodeWindowCapturing {
         }
         let window = try await shareableWindow(for: windowID)
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        let configuration = SCScreenshotConfiguration()
+        let configuration = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        configuration.width = Int(filter.contentRect.width * scale)
+        configuration.height = Int(filter.contentRect.height * scale)
         configuration.showsCursor = false
-        configuration.ignoreShadows = true
-        configuration.ignoreClipping = false
-        configuration.includeChildWindows = false
-        configuration.displayIntent = .local
-        configuration.dynamicRange = .sdr
+        configuration.ignoreShadowsSingleWindow = true
 
         return try await withCheckedThrowingContinuation { continuation in
-            SCScreenshotManager.captureScreenshot(
+            SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: configuration
-            ) { output, error in
-                if let image = output?.sdrImage {
+            ) { image, error in
+                if let image {
                     continuation.resume(returning: image)
                     return
                 }
@@ -45,7 +44,11 @@ final class ScreenCaptureKitLiveNodeWindowCapturer: LiveNodeWindowCapturing {
         for attempt in 0..<10 {
             let content: SCShareableContent
             do {
-                content = try await SCShareableContent.currentProcess
+                if #available(macOS 14.4, *) {
+                    content = try await SCShareableContent.currentProcess
+                } else {
+                    content = try await SCShareableContent.current
+                }
             } catch {
                 throw LiveNodeSnapshotCaptureError.underlying(error)
             }
