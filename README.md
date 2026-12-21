@@ -50,7 +50,7 @@ When a document can change outside the canvas, create one `FlowStore` per docume
 
 SwiftFlow matches the supplied records by ID and keeps the camera, selection, and ongoing drags. If the pressed port or an incoming edge present at press time disappears, SwiftFlow cancels that wire drag. Set `tracksIncomingEdgesDuringDrag` to false for inputs where dragging always adds another edge. Losing the port under the pointer clears the hover target and lets the drag continue. Set `cancelsDragOnHoveredPortRemoval` to true to cancel it instead.
 
-Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
+Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. A wire released on empty canvas reports `droppedOnCanvas`, with the release location in `currentPoint`, so the host can offer something to connect there. Every other finish without a connection reports `cancelled`: an interrupted drag, a lost endpoint, or a release on a node, near a handle the wire cannot point to, or outside the view. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
 
 ## Core Concepts
 

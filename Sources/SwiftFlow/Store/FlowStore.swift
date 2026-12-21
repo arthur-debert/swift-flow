@@ -1652,6 +1652,39 @@ public final class FlowStore<Data: Sendable & Hashable> {
         }
     }
 
+    /// The handle a wire would connect to if it were released at `canvasPoint`.
+    func connectionTarget(at canvasPoint: CGPoint) -> (nodeID: String, handleID: String)? {
+        guard let draft = connectionDraft else { return nil }
+        return findNearestHandle(
+            at: canvasPoint,
+            excludingNodeID: draft.sourceNodeID,
+            targetType: draft.sourceHandleType == .source ? .target : .source
+        )
+    }
+
+    /// Ends a wire drag where the pointer was released. `point` is in the
+    /// canvas view's coordinates and can differ from the last movement.
+    func releaseConnection(at point: CGPoint, canvasSize: CGSize) {
+        guard connectionDraft != nil else { return }
+        let canvasPoint = viewport.screenToCanvas(point)
+        if let target = connectionTarget(at: canvasPoint) {
+            endConnection(targetNodeID: target.nodeID, targetHandleID: target.handleID)
+            return
+        }
+        connectionDraft?.currentPoint = point
+        connectionDraft?.targetNodeID = nil
+        connectionDraft?.targetHandleID = nil
+        guard CGRect(origin: .zero, size: canvasSize).contains(point),
+              hitTestHandle(at: canvasPoint) == nil, hitTestNode(at: canvasPoint) == nil,
+              let draft = connectionDraft else {
+            cancelConnection()
+            return
+        }
+        connectionDraft = nil
+        clearActiveInteractionIfConnecting()
+        onConnectionDrag?(.droppedOnCanvas(draft))
+    }
+
     func cancelConnection() {
         guard let draft = connectionDraft else { return }
         connectionDraft = nil
@@ -2057,10 +2090,19 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
 // MARK: - ConnectionDraft
 
+/// The course of one wire drag. Every drag that begins finishes with exactly
+/// one of `ended`, `droppedOnCanvas` or `cancelled`.
 public enum ConnectionDragEvent: Sendable, Equatable {
     case began(ConnectionDraft)
     case moved(ConnectionDraft)
+    /// The wire was released on a handle it can point to.
     case ended(ConnectionProposal, accepted: Bool)
+    /// The wire was released on empty canvas: inside the view, on no node and
+    /// away from every handle. `currentPoint` is where it was released.
+    case droppedOnCanvas(ConnectionDraft)
+    /// The drag finished any other way. It was interrupted, an endpoint or an
+    /// original edge disappeared, or the wire was released on a node, on a
+    /// handle it cannot point to, or outside the view.
     case cancelled(ConnectionDraft)
 }
 
