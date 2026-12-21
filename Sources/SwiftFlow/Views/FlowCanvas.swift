@@ -290,6 +290,7 @@ public struct FlowCanvas<
     @State private var pressedTarget: CanvasPressTarget?
     #if os(macOS)
     @State private var keyboardFocus = CanvasKeyboardFocus()
+    @State private var escapeMonitor = ConnectionEscapeMonitor()
     @State private var pushedDragCursor: DragCursorKind?
     #endif
 
@@ -407,6 +408,11 @@ public struct FlowCanvas<
         #if os(macOS)
         .onChange(of: store.activeInteraction) { _, interaction in
             syncDragCursor(for: interaction)
+            if case .connecting = interaction {
+                escapeMonitor.start(in: keyboardFocus.view) { [store] in store.cancelConnection() }
+            } else {
+                escapeMonitor.stop()
+            }
         }
         #endif
         #if os(iOS)
@@ -419,6 +425,7 @@ public struct FlowCanvas<
             cancelPrimaryPress()
 
             #if os(macOS)
+            escapeMonitor.stop()
             releaseDragCursorIfNeeded()
             #endif
         }

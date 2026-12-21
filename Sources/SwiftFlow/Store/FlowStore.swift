@@ -2100,7 +2100,7 @@ public enum ConnectionDragEvent: Sendable, Equatable {
     /// The wire was released on empty canvas: inside the view, on no node and
     /// away from every handle. `currentPoint` is where it was released.
     case droppedOnCanvas(ConnectionDraft)
-    /// The drag finished any other way. It was interrupted, an endpoint or an
+    /// The drag finished any other way. Escape was pressed, an endpoint or an
     /// original edge disappeared, or the wire was released on a node, on a
     /// handle it cannot point to, or outside the view.
     case cancelled(ConnectionDraft)
