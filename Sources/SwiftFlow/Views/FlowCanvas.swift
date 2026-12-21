@@ -290,6 +290,7 @@ public struct FlowCanvas<
     @State private var pressedTarget: CanvasPressTarget?
     #if os(macOS)
     @State private var keyboardFocus = CanvasKeyboardFocus()
+    @State private var escapeMonitor = ConnectionEscapeMonitor()
     @State private var pushedDragCursor: DragCursorKind?
     #endif
 
@@ -400,13 +401,18 @@ public struct FlowCanvas<
                 }
             }
         }
-        .simultaneousGesture(primaryDragGesture)
+        .simultaneousGesture(primaryDragGesture(in: size))
         .onChange(of: primaryPressActive) { _, active in
             if !active { cancelPrimaryPress() }
         }
         #if os(macOS)
         .onChange(of: store.activeInteraction) { _, interaction in
             syncDragCursor(for: interaction)
+            if case .connecting = interaction {
+                escapeMonitor.start(in: keyboardFocus.view) { [store] in store.cancelConnection() }
+            } else {
+                escapeMonitor.stop()
+            }
         }
         #endif
         #if os(iOS)
@@ -419,6 +425,7 @@ public struct FlowCanvas<
             cancelPrimaryPress()
 
             #if os(macOS)
+            escapeMonitor.stop()
             releaseDragCursorIfNeeded()
             #endif
         }
@@ -944,7 +951,7 @@ public struct FlowCanvas<
         pressedTarget = nil
     }
 
-    private var primaryDragGesture: some Gesture {
+    private func primaryDragGesture(in canvasSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($primaryPressActive) { _, active, _ in active = true }
             .onChanged { value in
@@ -984,7 +991,7 @@ public struct FlowCanvas<
                 case .draggingNodes:
                     store.updateNodeDrag(translation: value.translation)
                 case .connecting:
-                    let target = draftConnectionTarget(at: store.viewport.screenToCanvas(value.location))
+                    let target = store.connectionTarget(at: store.viewport.screenToCanvas(value.location))
                     store.updateConnection(to: value.location, targetNodeID: target?.nodeID, targetHandleID: target?.handleID)
                 default: break
                 }
@@ -995,11 +1002,7 @@ public struct FlowCanvas<
                     case .selectingRect: store.endSelectionRect()
                     case .draggingNodes: store.endNodeDrag()
                     case .connecting:
-                        if let target = draftConnectionTarget(at: store.viewport.screenToCanvas(value.location)) {
-                            store.endConnection(targetNodeID: target.nodeID, targetHandleID: target.handleID)
-                        } else {
-                            store.cancelConnection()
-                        }
+                        store.releaseConnection(at: value.location, canvasSize: canvasSize)
                     default: break
                     }
                 } else if hypot(value.translation.width, value.translation.height) < 3 {
@@ -1284,31 +1287,6 @@ public struct FlowCanvas<
         return NodeRenderContext(
             connectedHandleID: connectedHandleID,
             snapshot: store.nodeSnapshots[node.id]
-        )
-    }
-
-    private func draftConnectionTarget(
-        at canvasPoint: CGPoint,
-        from handle: HandleHitResult? = nil
-    ) -> (nodeID: String, handleID: String)? {
-        let sourceHandle = handle ?? connectionSourceHandle()
-        guard let sourceHandle else { return nil }
-        let targetType: HandleType = sourceHandle.handleType == .source ? .target : .source
-        return store.findNearestHandle(
-            at: canvasPoint,
-            excludingNodeID: sourceHandle.nodeID,
-            targetType: targetType,
-            threshold: 40
-        )
-    }
-
-    private func connectionSourceHandle() -> HandleHitResult? {
-        guard let draft = store.connectionDraft else { return nil }
-        return HandleHitResult(
-            nodeID: draft.sourceNodeID,
-            handleID: draft.sourceHandleID,
-            handleType: draft.sourceHandleType,
-            handlePosition: draft.sourceHandlePosition
         )
     }
 
