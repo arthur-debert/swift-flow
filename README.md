@@ -52,6 +52,12 @@ SwiftFlow matches the supplied records by ID and keeps the camera, selection, an
 
 Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. A wire released on empty canvas reports `droppedOnCanvas`, with the release location in `currentPoint`, so the host can offer something to connect there. Every other finish without a connection reports `cancelled`: Escape on macOS, an interrupted drag, a lost endpoint, or a release on a node, near a handle the wire cannot point to, or outside the view. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
 
+## Routing and drawing edges in the host
+
+Set `store.edgeRoute` when the host knows better routes than a curve between two handles, such as a bus shared by several edges. It receives the edge and its two handle locations, and returns an `EdgePath` in canvas coordinates, or nil to use the edge's `pathType`. Clicks, selection rectangles and drawing use the same path. A wide edge can raise `EdgePath.hitRadius`.
+
+`edgeDrawing` hands the host all visible edges in one call, so it can choose their order and draw several strokes per edge. `backdrop` draws below the edges, for example to color regions of the graph. Both receive the viewport, because paths and nodes use canvas coordinates and the graphics context uses screen points.
+
 ## Core Concepts
 
 ### FlowStore

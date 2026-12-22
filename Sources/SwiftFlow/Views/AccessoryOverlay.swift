@@ -140,11 +140,7 @@ struct AccessoryOverlay<NodeData: Sendable & Hashable>: View {
               let target = store.handleInfo(nodeID: edge.targetNodeID, handleID: edge.targetHandleID)
         else { return nil }
 
-        let calculator = FlowStore<NodeData>.pathCalculator(for: edge.pathType)
-        let edgePath = calculator.path(
-            from: source.point, sourcePosition: source.position,
-            to: target.point, targetPosition: target.position
-        )
+        let edgePath = store.path(of: edge, from: source, to: target)
         return store.viewport.canvasToScreen(edgePath.labelPosition)
     }
 }

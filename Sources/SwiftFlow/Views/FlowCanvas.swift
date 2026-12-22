@@ -15,6 +15,8 @@ public struct FlowCanvas<
     private let nodeContentBuilder: (FlowNode<NodeData>, NodeRenderContext) -> NodeView
     private let edgeContentBuilder: ((FlowEdge, EdgeGeometry) -> AnyView)?
     private var strokeProvider: ((FlowNode<NodeData>, String?) -> EdgeStroke?)?
+    private var edgeDrawer: ((inout GraphicsContext, [EdgeDrawing], Viewport) -> Void)?
+    private var backdropDrawer: ((inout GraphicsContext, Viewport, CGSize) -> Void)?
     private var nodeAccessoryBuilder: ((FlowNode<NodeData>) -> AnyView)?
     private var edgeAccessoryBuilder: ((FlowEdge) -> AnyView)?
     private var nodeAccessoryPlacement: (FlowNode<NodeData>) -> AccessoryPlacement = { _ in .top }
@@ -92,6 +94,27 @@ public struct FlowCanvas<
     ) -> FlowCanvas {
         var copy = self
         copy.strokeProvider = provider
+        return copy
+    }
+
+    /// Draw every visible edge in one call, below the nodes. The host chooses
+    /// their order and strokes. Paths are in canvas coordinates: apply the
+    /// viewport to them. The connection draft still uses `edgeStroke`.
+    public func edgeDrawing(
+        _ drawer: @escaping (inout GraphicsContext, [EdgeDrawing], Viewport) -> Void
+    ) -> FlowCanvas {
+        var copy = self
+        copy.edgeDrawer = drawer
+        return copy
+    }
+
+    /// Draw below the edges and nodes, above the background pattern. The
+    /// size is the canvas's, in screen points.
+    public func backdrop(
+        _ drawer: @escaping (inout GraphicsContext, Viewport, CGSize) -> Void
+    ) -> FlowCanvas {
+        var copy = self
+        copy.backdropDrawer = drawer
         return copy
     }
 
@@ -383,6 +406,10 @@ public struct FlowCanvas<
                 canvasSize: canvasSize
             )
             drawBackground(context: &context, canvasSize: canvasSize)
+            if let backdropDrawer {
+                var layer = context
+                backdropDrawer(&layer, store.viewport, canvasSize)
+            }
             drawSelectionDecorations(layer: .background, context: &context, selection: selectionContext)
             if edgeContentBuilder != nil {
                 drawEdgesViaSymbols(context: &context, canvasSize: canvasSize)
@@ -777,28 +804,27 @@ public struct FlowCanvas<
 
         var batches = EdgeBatches()
         var labelsToDraw: [(String, CGPoint)] = []
+        var visibleEdges: [EdgeDrawing] = []
+        let visible = CGRect(
+            origin: viewport.screenToCanvas(.zero),
+            size: CGSize(width: canvasSize.width / viewport.zoom, height: canvasSize.height / viewport.zoom)
+        )
 
         for edge in store.edges {
             let sourceInfo = store.handleInfo(nodeID: edge.sourceNodeID, handleID: edge.sourceHandleID)
             let targetInfo = store.handleInfo(nodeID: edge.targetNodeID, handleID: edge.targetHandleID)
             guard let source = sourceInfo, let target = targetInfo else { continue }
 
-            // Viewport culling (screen space)
-            let screenSource = viewport.canvasToScreen(source.point)
-            let screenTarget = viewport.canvasToScreen(target.point)
-            let margin: CGFloat = 100
-            if (screenSource.x < -margin && screenTarget.x < -margin) ||
-               (screenSource.x > canvasSize.width + margin && screenTarget.x > canvasSize.width + margin) ||
-               (screenSource.y < -margin && screenTarget.y < -margin) ||
-               (screenSource.y > canvasSize.height + margin && screenTarget.y > canvasSize.height + margin) {
+            let edgePath = store.path(of: edge, from: source, to: target)
+
+            // A long route can cross the canvas while both of its ends are outside.
+            let bounds = edgePath.path.boundingRect.insetBy(dx: -100 / viewport.zoom, dy: -100 / viewport.zoom)
+            guard bounds.intersects(visible) else { continue }
+
+            if edgeDrawer != nil {
+                visibleEdges.append(EdgeDrawing(edge: edge, path: edgePath))
                 continue
             }
-
-            let calculator = FlowStore<NodeData>.pathCalculator(for: edge.pathType)
-            let edgePath = calculator.path(
-                from: source.point, sourcePosition: source.position,
-                to: target.point, targetPosition: target.position
-            )
 
             let transformed = transformedPath(edgePath.path, viewport: viewport)
 
@@ -813,6 +839,11 @@ public struct FlowCanvas<
             }
         }
 
+        if let edgeDrawer {
+            var layer = context
+            edgeDrawer(&layer, visibleEdges, viewport)
+            return
+        }
         batches.draw(in: &context, style: style, phase: store.edgeDashPhase)
 
         // Edge labels (with background for readability)
@@ -1240,11 +1271,7 @@ public struct FlowCanvas<
               let target = store.handleInfo(nodeID: edge.targetNodeID, handleID: edge.targetHandleID)
         else { return nil }
 
-        let calculator = FlowStore<NodeData>.pathCalculator(for: edge.pathType)
-        let edgePath = calculator.path(
-            from: source.point, sourcePosition: source.position,
-            to: target.point, targetPosition: target.position
-        )
+        let edgePath = store.path(of: edge, from: source, to: target)
 
         let rawBounds = edgePath.path.boundingRect.insetBy(dx: -20, dy: -20)
         let offset = CGAffineTransform(translationX: -rawBounds.origin.x, y: -rawBounds.origin.y)
