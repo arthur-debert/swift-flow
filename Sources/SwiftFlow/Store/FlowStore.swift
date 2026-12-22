@@ -82,6 +82,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
     public var onConnectionDrag: ((ConnectionDragEvent) -> Void)?
     public var onConnectionRejected: ((ConnectionProposal) -> Void)?
 
+    /// Supplies an edge's path in canvas coordinates, between the edge's two
+    /// handle locations. Drawing, clicks and selection rectangles all use it.
+    /// Return nil for the edge's `pathType`.
+    public var edgeRoute: ((_ edge: FlowEdge, _ source: CGPoint, _ target: CGPoint) -> EdgePath?)?
+
     // MARK: - Init
 
     public init(
@@ -146,7 +151,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
             nodes = nextNodes
             rebuildNodeLookup()
-            selectedNodeIDs.formIntersection(nodeIDs)
+            // Writing an unchanged selection would still notify its observers.
+            if !selectedNodeIDs.isSubset(of: nodeIDs) { selectedNodeIDs.formIntersection(nodeIDs) }
             for id in nodeSnapshots.keys where !nodeIDs.contains(id) { clearNodeSnapshot(for: id) }
             for id in nodePositionAnimations.keys where !nodeIDs.contains(id) { nodePositionAnimations[id] = nil }
             if let hoveredNodeID, !nodeIDs.contains(hoveredNodeID) { self.hoveredNodeID = nil }
@@ -173,8 +179,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if edges != nextEdges {
             edges = nextEdges
             rebuildConnectionLookup()
-            selectedEdgeIDs.formIntersection(edgeIDs)
-            animatedEdgeIDs.formIntersection(edgeIDs)
+            if !selectedEdgeIDs.isSubset(of: edgeIDs) { selectedEdgeIDs.formIntersection(edgeIDs) }
+            if !animatedEdgeIDs.isSubset(of: edgeIDs) { animatedEdgeIDs.formIntersection(edgeIDs) }
             if let dropTargetEdgeID, !edgeIDs.contains(dropTargetEdgeID) { self.dropTargetEdgeID = nil }
             if case .edge(let id) = focusedTarget, !edgeIDs.contains(id) { clearFocus() }
         }
@@ -1226,11 +1232,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
               let target = handleInfo(nodeID: edge.targetNodeID, handleID: edge.targetHandleID)
         else { return false }
 
-        let calculator = Self.pathCalculator(for: edge.pathType)
-        let edgePath = calculator.path(
-            from: source.point, sourcePosition: source.position,
-            to: target.point, targetPosition: target.position
-        )
+        let edgePath = path(of: edge, from: source, to: target)
 
         let pathBounds = edgePath.path.boundingRect
         guard rect.intersects(pathBounds) else { return false }
@@ -1793,22 +1795,26 @@ public final class FlowStore<Data: Sendable & Hashable> {
         return nil
     }
 
-    func hitTestEdge(at canvasPoint: CGPoint, threshold: CGFloat = 5) -> String? {
+    func hitTestEdge(at canvasPoint: CGPoint) -> String? {
         for edge in edges.reversed() {
             let sourceInfo = handleInfo(nodeID: edge.sourceNodeID, handleID: edge.sourceHandleID)
             let targetInfo = handleInfo(nodeID: edge.targetNodeID, handleID: edge.targetHandleID)
             guard let source = sourceInfo, let target = targetInfo else { continue }
 
-            let calculator = Self.pathCalculator(for: edge.pathType)
-            let edgePath = calculator.path(
-                from: source.point, sourcePosition: source.position,
-                to: target.point, targetPosition: target.position
-            )
-            if GeometryHelpers.pointOnPath(edgePath.path, point: canvasPoint, tolerance: threshold) {
+            let edgePath = path(of: edge, from: source, to: target)
+            if GeometryHelpers.pointOnPath(edgePath.path, point: canvasPoint, tolerance: edgePath.hitRadius) {
                 return edge.id
             }
         }
         return nil
+    }
+
+    func path(of edge: FlowEdge, from source: HandleInfo, to target: HandleInfo) -> EdgePath {
+        edgeRoute?(edge, source.point, target.point)
+            ?? Self.pathCalculator(for: edge.pathType).path(
+                from: source.point, sourcePosition: source.position,
+                to: target.point, targetPosition: target.position
+            )
     }
 
     public static func pathCalculator(for type: EdgePathType) -> any EdgePathCalculating {

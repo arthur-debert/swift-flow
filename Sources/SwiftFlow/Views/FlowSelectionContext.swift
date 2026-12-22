@@ -134,13 +134,7 @@ enum SelectionContextResolver {
             return nil
         }
 
-        let calculator = FlowStore<NodeData>.pathCalculator(for: edge.pathType)
-        let edgePath = calculator.path(
-            from: source.point,
-            sourcePosition: source.position,
-            to: target.point,
-            targetPosition: target.position
-        )
+        let edgePath = store.path(of: edge, from: source, to: target)
         let sourceFrame = pointFrame(source.point)
         let targetFrame = pointFrame(target.point)
         let pathFrame = edgePath.path.boundingRect
