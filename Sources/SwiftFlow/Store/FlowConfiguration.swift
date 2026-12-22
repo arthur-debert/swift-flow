@@ -25,6 +25,10 @@ public struct FlowConfiguration: Sendable {
     /// Occupied input handles can represent an existing connection during a drag.
     public var tracksIncomingEdgesDuringDrag = true
     public var cancelsDragOnHoveredPortRemoval = false
+    /// Pan on a background drag. Shift-drag still selects a rectangle on macOS.
+    public var panOnBackgroundDrag = false
+    /// Zoom at the pointer on vertical wheel events. Horizontal scrolling still pans.
+    public var zoomOnScroll = false
     public var panEnabled: Bool
     public var zoomEnabled: Bool
     /// Whether starting a card move or connection drag selects its source card.

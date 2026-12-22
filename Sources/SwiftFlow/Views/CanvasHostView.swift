@@ -12,6 +12,12 @@ enum CanvasDropEvent {
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// One wheel notch or 32 points of continuous scrolling gives one zoom step.
+func wheelZoomFactor(delta: CGFloat, precise: Bool) -> CGFloat {
+    let steps = precise ? delta / 32 : delta.sign == .minus ? -1.0 : 1.0
+    return pow(1.2, max(-8, min(8, steps)))
+}
+
 @MainActor
 final class CanvasKeyboardFocus {
     weak var view: NSView?
@@ -25,6 +31,7 @@ final class CanvasKeyboardFocus {
 struct CanvasHostView<Content: View>: NSViewRepresentable {
     let keyboardFocus: CanvasKeyboardFocus
 
+    let zoomOnScroll: Bool
     let onScroll: @MainActor (CGSize, CGPoint) -> Void
     let onMagnify: @MainActor (CGFloat, CGPoint) -> Void
     let cursorAt: @MainActor (CGPoint) -> NSCursor
@@ -37,6 +44,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> CanvasNSHostView<Content> {
         let hostView = CanvasNSHostView<Content>()
         keyboardFocus.view = hostView
+        hostView.zoomOnScroll = zoomOnScroll
         hostView.onScroll = onScroll
         hostView.onMagnify = onMagnify
         hostView.cursorAt = cursorAt
@@ -59,6 +67,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: CanvasNSHostView<Content>, context: Context) {
+        nsView.zoomOnScroll = zoomOnScroll
         nsView.onScroll = onScroll
         nsView.onMagnify = onMagnify
         nsView.cursorAt = cursorAt
@@ -72,6 +81,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
 
 final class CanvasNSHostView<Content: View>: NSView {
 
+    var zoomOnScroll = false
     var onScroll: (@MainActor (CGSize, CGPoint) -> Void)?
     var onMagnify: (@MainActor (CGFloat, CGPoint) -> Void)?
     var cursorAt: (@MainActor (CGPoint) -> NSCursor)?
@@ -153,6 +163,13 @@ final class CanvasNSHostView<Content: View>: NSView {
     }
 
     func handleScrollWheel(_ event: NSEvent) {
+        if zoomOnScroll, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+            guard event.momentumPhase.isEmpty else { return }
+            let delta = event.scrollingDeltaY * (event.isDirectionInvertedFromDevice ? -1 : 1)
+            let factor = wheelZoomFactor(delta: delta, precise: event.hasPreciseScrollingDeltas)
+            onMagnify?(factor - 1, flippedLocation(from: event))
+            return
+        }
         let dx: CGFloat
         let dy: CGFloat
         if event.hasPreciseScrollingDeltas {

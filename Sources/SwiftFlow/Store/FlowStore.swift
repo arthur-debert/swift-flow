@@ -1289,6 +1289,29 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     // MARK: - Viewport
 
+    private var panTranslation = CGSize.zero
+
+    func beginBackgroundDrag(at origin: CGPoint, selecting: Bool) {
+        if configuration.panOnBackgroundDrag && configuration.panEnabled && !selecting {
+            panTranslation = .zero
+            activeInteraction = .panning
+        } else if configuration.selectionEnabled && configuration.multiSelectionEnabled {
+            beginSelectionRect()
+            updateSelectionRect(SelectionRect(origin: origin, size: .zero))
+        }
+    }
+
+    func updatePan(translation: CGSize) {
+        guard activeInteraction == .panning else { return }
+        pan(by: CGSize(width: translation.width - panTranslation.width,
+                       height: translation.height - panTranslation.height))
+        panTranslation = translation
+    }
+
+    func endPan() {
+        if activeInteraction == .panning { activeInteraction = nil }
+    }
+
     public func pan(by delta: CGSize) {
         guard configuration.panEnabled else { return }
         viewportAnimations.x = nil
@@ -2281,7 +2304,7 @@ private extension FlowStore {
             return sourceNodeID == nodeID
         case .editingText(let editingNodeID):
             return editingNodeID == nodeID
-        case .selectingRect, .none:
+        case .selectingRect, .panning, .none:
             return false
         }
     }

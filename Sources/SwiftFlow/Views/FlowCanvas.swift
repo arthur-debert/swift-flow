@@ -455,6 +455,7 @@ public struct FlowCanvas<
         #if os(macOS)
         let hostView = CanvasHostView(
             keyboardFocus: keyboardFocus,
+            zoomOnScroll: store.configuration.zoomOnScroll,
             onScroll: { delta, location in
                 let wasViewportInteracting = isViewportInteracting
                 guard store.configuration.panEnabled else {
@@ -944,6 +945,7 @@ public struct FlowCanvas<
             case .draggingNodes: store.cancelNodeDrag()
             case .connecting: store.cancelConnection()
             case .selectingRect: store.endSelectionRect()
+            case .panning: store.endPan()
             default: break
             }
         }
@@ -974,14 +976,18 @@ public struct FlowCanvas<
                     guard store.nodeLookup[id] != nil else { pressedTarget = .consumed; return }
                     _ = store.beginNodeDragFromPointer(id, mode: .replace)
                 case .canvas(let origin):
-                    if store.configuration.selectionEnabled && store.configuration.multiSelectionEnabled {
-                        store.beginSelectionRect()
-                        store.updateSelectionRect(SelectionRect(origin: origin, size: .zero))
-                    }
+                    #if os(macOS)
+                    let selecting = NSEvent.modifierFlags.contains(.shift)
+                    #else
+                    let selecting = false
+                    #endif
+                    store.beginBackgroundDrag(at: origin, selecting: selecting)
                 case .consumed, nil: break
                 }
                 pressedTarget = .consumed
                 switch store.activeInteraction {
+                case .panning:
+                    store.updatePan(translation: value.translation)
                 case .selectingRect:
                     guard let origin = store.selectionRect?.origin else { return }
                     let point = store.viewport.screenToCanvas(value.location)
@@ -1000,6 +1006,7 @@ public struct FlowCanvas<
                 if pressConsumed {
                     switch store.activeInteraction {
                     case .selectingRect: store.endSelectionRect()
+                    case .panning: store.endPan()
                     case .draggingNodes: store.endNodeDrag()
                     case .connecting:
                         store.releaseConnection(at: value.location, canvasSize: canvasSize)
@@ -1086,7 +1093,7 @@ public struct FlowCanvas<
     #if os(macOS)
     private func dragCursorKind(for mode: FlowActiveInteraction?) -> DragCursorKind? {
         switch mode {
-        case .draggingNodes: .closedHand
+        case .draggingNodes, .panning: .closedHand
         case .connecting: .crosshair
         default: nil
         }
