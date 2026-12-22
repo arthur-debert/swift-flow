@@ -7,6 +7,7 @@ public enum FlowActiveInteraction: Hashable, Sendable {
     case draggingNodes(Set<String>)
     case connecting(sourceNodeID: String, sourceHandleID: String?)
     case selectingRect
+    case panning
     case resizingNodes(Set<String>)
     case editingText(nodeID: String)
 }
