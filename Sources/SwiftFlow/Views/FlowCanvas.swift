@@ -14,6 +14,7 @@ public struct FlowCanvas<
 
     private let nodeContentBuilder: (FlowNode<NodeData>, NodeRenderContext) -> NodeView
     private let edgeContentBuilder: ((FlowEdge, EdgeGeometry) -> AnyView)?
+    private var strokeProvider: ((FlowNode<NodeData>, String?) -> EdgeStroke?)?
     private var nodeAccessoryBuilder: ((FlowNode<NodeData>) -> AnyView)?
     private var edgeAccessoryBuilder: ((FlowEdge) -> AnyView)?
     private var nodeAccessoryPlacement: (FlowNode<NodeData>) -> AccessoryPlacement = { _ in .top }
@@ -81,6 +82,22 @@ public struct FlowCanvas<
         self.edgeContentBuilder = { edge, geometry in AnyView(edgeContent(edge, geometry)) }
         self.nodeAccessoryBuilder = nil
         self.edgeAccessoryBuilder = nil
+    }
+
+    /// Style built-in edges by source handle. A draft uses the handle where
+    /// the drag began, including when dragging from a target. Return nil to
+    /// use the canvas defaults. Custom edge views still draw their own edges.
+    public func edgeStroke(
+        _ provider: @escaping (FlowNode<NodeData>, String?) -> EdgeStroke?
+    ) -> FlowCanvas {
+        var copy = self
+        copy.strokeProvider = provider
+        return copy
+    }
+
+    func stroke(nodeID: String, handleID: String?) -> EdgeStroke? {
+        guard let strokeProvider, let node = store.nodeLookup[nodeID] else { return nil }
+        return strokeProvider(node, handleID)
     }
 
     // MARK: - Accessory Modifiers
@@ -758,10 +775,7 @@ public struct FlowCanvas<
         let style = store.configuration.edgeStyle
         let viewport = store.viewport
 
-        var normalPath = Path()
-        var selectedPath = Path()
-        var animatedPath = Path()
-        var dropTargetPath = Path()
+        var batches = EdgeBatches()
         var labelsToDraw: [(String, CGPoint)] = []
 
         for edge in store.edges {
@@ -788,15 +802,10 @@ public struct FlowCanvas<
 
             let transformed = transformedPath(edgePath.path, viewport: viewport)
 
-            if edge.isDropTarget {
-                dropTargetPath.addPath(transformed)
-            } else if edge.isSelected {
-                selectedPath.addPath(transformed)
-            } else if store.animatedEdgeIDs.contains(edge.id) {
-                animatedPath.addPath(transformed)
-            } else {
-                normalPath.addPath(transformed)
-            }
+            let layer: EdgeBatches.Layer = edge.isDropTarget ? .dropTarget
+                : edge.isSelected ? .selected
+                : store.animatedEdgeIDs.contains(edge.id) ? .animated : .normal
+            batches.add(transformed, stroke: stroke(nodeID: edge.sourceNodeID, handleID: edge.sourceHandleID), layer: layer)
 
             if let label = edge.label {
                 let screenPos = viewport.canvasToScreen(edgePath.labelPosition)
@@ -804,23 +813,7 @@ public struct FlowCanvas<
             }
         }
 
-        // Batch stroke
-        if !normalPath.isEmpty {
-            let strokeStyle = StrokeStyle(lineWidth: style.lineWidth, dash: style.dashPattern)
-            context.stroke(normalPath, with: .color(style.strokeColor), style: strokeStyle)
-        }
-        if !animatedPath.isEmpty {
-            let strokeStyle = StrokeStyle(lineWidth: style.lineWidth, dash: style.animatedDashPattern, dashPhase: -store.edgeDashPhase)
-            context.stroke(animatedPath, with: .color(style.strokeColor), style: strokeStyle)
-        }
-        if !selectedPath.isEmpty {
-            let strokeStyle = StrokeStyle(lineWidth: style.selectedLineWidth)
-            context.stroke(selectedPath, with: .color(style.selectedStrokeColor), style: strokeStyle)
-        }
-        if !dropTargetPath.isEmpty {
-            let strokeStyle = StrokeStyle(lineWidth: style.selectedLineWidth + 1)
-            context.stroke(dropTargetPath, with: .color(.accentColor), style: strokeStyle)
-        }
+        batches.draw(in: &context, style: style, phase: store.edgeDashPhase)
 
         // Edge labels (with background for readability)
         for (label, position) in labelsToDraw {
@@ -930,10 +923,11 @@ public struct FlowCanvas<
             to: screenTo, targetPosition: targetPosition
         )
 
+        let origin = stroke(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)
         context.stroke(
             edgePath.path,
-            with: .color(.blue.opacity(0.5)),
-            style: StrokeStyle(lineWidth: 2, dash: [6, 3])
+            with: .color(origin?.color ?? .blue.opacity(0.5)),
+            style: StrokeStyle(lineWidth: origin?.lineWidth ?? 2, dash: [6, 3])
         )
     }
 

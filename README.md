@@ -498,7 +498,16 @@ FlowCanvas(store: store) { node, context in
 
 ### Performance Note
 
-When no `edgeContent` closure is provided, edges are batch-drawn via `GraphicsContext` (3 stroke calls for normal, selected, and animated edges). When custom edge content is provided, each edge is rendered as a Canvas symbol. Connection drafts (in-progress connections) always use the efficient `GraphicsContext` path.
+The default canvas groups edges by stroke and interaction state and draws each group with `GraphicsContext`. Use `edgeStroke` to match the color and screen width of each edge to its source handle. During a drag the draft takes its stroke from the handle where the drag began. Returning `nil` keeps the defaults.
+
+```swift
+FlowCanvas(store: store)
+    .edgeStroke { _, handle in
+        handle == "audio" ? EdgeStroke(color: .teal, lineWidth: 3) : nil
+    }
+```
+
+Custom `edgeContent` draws each connected edge as a Canvas symbol. Drafts still use `edgeStroke` and `GraphicsContext`.
 
 ## Handling Connections
 

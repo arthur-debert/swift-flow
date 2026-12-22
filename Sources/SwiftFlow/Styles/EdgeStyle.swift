@@ -25,3 +25,15 @@ public struct EdgeStyle: Sendable {
         self.animatedDashPattern = animatedDashPattern
     }
 }
+
+/// A wire's color and width in screen points. Selection and animation
+/// remain independent of the handle that supplies this stroke.
+public struct EdgeStroke: Hashable, Sendable {
+    public let color: Color
+    public let lineWidth: CGFloat
+
+    public init(color: Color, lineWidth: CGFloat) {
+        self.color = color
+        self.lineWidth = lineWidth
+    }
+}
