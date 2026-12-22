@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import Testing
 @testable import SwiftFlow
@@ -45,6 +46,19 @@ struct EdgeRouteTests {
         #expect(store.selectedEdgeIDs == ["e"])
         store.edgeRoute = { _, _, _ in nil }
         #expect(store.hitTestEdge(at: straight) == "e")
+    }
+
+    @Test func movingANodeLeavesObserversOfTheSelectionAlone() {
+        let store = pair()
+        store.selectNode("a")
+        var notified = false
+        withObservationTracking { _ = store.selectedNodeIDs } onChange: { MainActor.assumeIsolated { notified = true } }
+        var nodes = store.nodes
+        nodes[1].position.y += 30
+        store.synchronize(nodes: nodes, edges: store.edges)
+        #expect(!notified)
+        store.synchronize(nodes: [nodes[1]], edges: [])
+        #expect(notified && store.selectedNodeIDs.isEmpty)
     }
 
     #if os(macOS)

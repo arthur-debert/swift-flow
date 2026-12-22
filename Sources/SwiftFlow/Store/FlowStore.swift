@@ -151,7 +151,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
             nodes = nextNodes
             rebuildNodeLookup()
-            selectedNodeIDs.formIntersection(nodeIDs)
+            // Writing an unchanged selection would still notify its observers.
+            if !selectedNodeIDs.isSubset(of: nodeIDs) { selectedNodeIDs.formIntersection(nodeIDs) }
             for id in nodeSnapshots.keys where !nodeIDs.contains(id) { clearNodeSnapshot(for: id) }
             for id in nodePositionAnimations.keys where !nodeIDs.contains(id) { nodePositionAnimations[id] = nil }
             if let hoveredNodeID, !nodeIDs.contains(hoveredNodeID) { self.hoveredNodeID = nil }
@@ -178,8 +179,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if edges != nextEdges {
             edges = nextEdges
             rebuildConnectionLookup()
-            selectedEdgeIDs.formIntersection(edgeIDs)
-            animatedEdgeIDs.formIntersection(edgeIDs)
+            if !selectedEdgeIDs.isSubset(of: edgeIDs) { selectedEdgeIDs.formIntersection(edgeIDs) }
+            if !animatedEdgeIDs.isSubset(of: edgeIDs) { animatedEdgeIDs.formIntersection(edgeIDs) }
             if let dropTargetEdgeID, !edgeIDs.contains(dropTargetEdgeID) { self.dropTargetEdgeID = nil }
             if case .edge(let id) = focusedTarget, !edgeIDs.contains(id) { clearFocus() }
         }
