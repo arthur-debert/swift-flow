@@ -24,6 +24,9 @@ public struct FlowConfiguration: Sendable {
     public var graphOwner: GraphOwner = .store
     /// Occupied input handles can represent an existing connection during a drag.
     public var tracksIncomingEdgesDuringDrag = true
+    /// Allow dropping an occupied handle onto another of the same type to
+    /// propose moving that end of a unique or explicitly selected edge.
+    public var allowsEdgeEndpointMoves = false
     public var cancelsDragOnHoveredPortRemoval = false
     /// Pan on a background drag. Shift-drag still selects a rectangle on macOS.
     public var panOnBackgroundDrag = false

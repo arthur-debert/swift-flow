@@ -894,7 +894,7 @@ private func makePreviewDraftNode(phase: FlowNodePhase) -> FlowNode<PreviewNodeD
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(12)
         }
-        .onAppear {
+        .onAppear { [store] in
             store.onConnect = { [weak store, interaction] proposal in
                 guard let store else { return }
                 interaction.lastEvent = "Connected \(previewProposalText(proposal))."

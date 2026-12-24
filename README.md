@@ -52,6 +52,14 @@ SwiftFlow matches the supplied records by ID and keeps the camera, selection, an
 
 Use `onConnectionDrag` for feedback as the wire moves. Its ended event includes the validator's decision. The host still decides whether to apply the proposed edit. A wire released on empty canvas reports `droppedOnCanvas`, with the release location in `currentPoint`, so the host can offer something to connect there. Every other finish without a connection reports `cancelled`: Escape on macOS, an interrupted drag, a lost endpoint, or a release on a node, near a handle the wire cannot point to, or outside the view. Set `selectsNodeOnDrag` to false when moving a card should preserve the current inspector selection. Use the canvas's `nodeAccessibility` modifier to give each card a label and identifier.
 
+### Moving one end of an edge
+
+Set `configuration.allowsEdgeEndpointMoves = true` to let users drag an occupied input to another input or an occupied output to another output, including on the same card. The other end stays connected. If several edges share the pressed handle, select exactly one of them before dragging. Dropping back on the pressed handle or trying to move an ambiguous edge cancels the drag. A drop on the opposite type still proposes an ordinary connection, so an output can feed more inputs.
+
+At pointer-down SwiftFlow remembers the edge and its endpoints. The `began` event exposes `draft.movableEdgeID` for highlighting possible destinations. During a move, `draft.moveProposal` describes the preview in source-to-target order. The draft's own source and target fields follow the pointer as usual. If the original edge disappears or changes endpoints during synchronization, SwiftFlow cancels the drag.
+
+Check `proposal.originalEdgeID` in the validator and in `onConnect`. A non-nil ID identifies the edge to update with the proposed endpoints. SwiftFlow leaves the original edge in place until the host applies the change. The `ended` event includes this same proposal even when validation fails.
+
 ## Routing and drawing edges in the host
 
 Set `store.edgeRoute` when the host knows better routes than a curve between two handles, such as a bus shared by several edges. It receives the edge and its two handle locations, and returns an `EdgePath` in canvas coordinates, or nil to use the edge's `pathType`. Clicks, selection rectangles and drawing use the same path. A wide edge can raise `EdgePath.hitRadius`.

@@ -87,8 +87,9 @@ public struct FlowCanvas<
     }
 
     /// Style built-in edges by source handle. A draft uses the handle where
-    /// the drag began, including when dragging from a target. Return nil to
-    /// use the canvas defaults. Custom edge views still draw their own edges.
+    /// the drag began, except that a proposed endpoint move uses the
+    /// proposed source. Return nil to use the canvas defaults. Custom edge
+    /// views still draw their own edges.
     public func edgeStroke(
         _ provider: @escaping (FlowNode<NodeData>, String?) -> EdgeStroke?
     ) -> FlowCanvas {
@@ -938,23 +939,38 @@ public struct FlowCanvas<
         guard let draft = store.connectionDraft else { return }
         let viewport = store.viewport
 
-        let sourcePoint = store.handleInfo(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)?.point
-            ?? store.nodeLookup[draft.sourceNodeID].map {
-                CGPoint(x: $0.position.x + $0.size.width / 2, y: $0.position.y + $0.size.height / 2)
-            }
-            ?? .zero
+        let sourceNodeID: String
+        let sourceHandleID: String?
+        let sourcePoint: CGPoint
+        let sourcePosition: HandlePosition
+        let target: (screenPoint: CGPoint, position: HandlePosition)?
+        if let move = draft.moveProposal {
+            guard let source = store.handleInfo(nodeID: move.sourceNodeID, handleID: move.sourceHandleID),
+                  let end = store.handleInfo(nodeID: move.targetNodeID, handleID: move.targetHandleID) else { return }
+            sourceNodeID = move.sourceNodeID
+            sourceHandleID = move.sourceHandleID
+            sourcePoint = source.point
+            sourcePosition = source.position
+            target = (viewport.canvasToScreen(end.point), end.position)
+        } else {
+            sourceNodeID = draft.sourceNodeID
+            sourceHandleID = draft.sourceHandleID
+            sourcePoint = store.handleInfo(nodeID: sourceNodeID, handleID: sourceHandleID)?.point
+                ?? store.handleInfo(nodeID: sourceNodeID, handleID: nil)?.point ?? .zero
+            sourcePosition = draft.sourceHandlePosition
+            target = resolvedDraftTarget(for: draft)
+        }
 
         let screenFrom = viewport.canvasToScreen(sourcePoint)
-        let target = resolvedDraftTarget(for: draft)
         let screenTo = target?.screenPoint ?? draft.currentPoint
         let targetPosition = target?.position ?? inferTargetPosition(from: screenFrom, to: screenTo)
         let calculator = FlowStore<NodeData>.pathCalculator(for: store.configuration.defaultEdgePathType)
         let edgePath = calculator.path(
-            from: screenFrom, sourcePosition: draft.sourceHandlePosition,
+            from: screenFrom, sourcePosition: sourcePosition,
             to: screenTo, targetPosition: targetPosition
         )
 
-        let origin = stroke(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)
+        let origin = stroke(nodeID: sourceNodeID, handleID: sourceHandleID)
         context.stroke(
             edgePath.path,
             with: .color(origin?.color ?? .blue.opacity(0.5)),
