@@ -512,7 +512,7 @@ FlowCanvas(store: store) { node, context in
 
 ### Performance Note
 
-The default canvas groups edges by stroke and interaction state and draws each group with `GraphicsContext`. Use `edgeStroke` to match the color and screen width of each edge to its source handle. During a drag the draft takes its stroke from the handle where the drag began. Returning `nil` keeps the defaults.
+The default canvas groups edges by stroke and interaction state and draws each group with `GraphicsContext`. Use `edgeStroke` to match the color and screen width of each edge to its source handle. A draft normally takes its stroke from the handle where the drag began. When previewing an endpoint move, it uses the proposed source handle. Returning `nil` keeps the defaults.
 
 ```swift
 FlowCanvas(store: store)

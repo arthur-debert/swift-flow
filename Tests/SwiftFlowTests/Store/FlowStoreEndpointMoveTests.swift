@@ -88,7 +88,14 @@ final class FlowStoreEndpointMoveTests {
             targetNodeID: type == .target ? "b" : "c", targetHandleID: "in")])
     }
 
-    @Test func canMoveToNeighboringInputOnSameCardButOriginCancels() throws {
+    @Test(arguments: [true, false])
+    func canMoveToNeighboringInputOnSameCardButOriginCancels(_ disabled: Bool) throws {
+        if disabled {
+            var nodes = store.nodes
+            nodes[1].handles[1] = HandleDeclaration(
+                id: "in", type: .target, position: .left, connectionTargetArea: .disabled)
+            store.synchronize(nodes: nodes, edges: store.edges)
+        }
         try press(.target)
         store.beginPressedConnection()
         hover(CGPoint(x: 250, y: 153))
@@ -211,5 +218,122 @@ final class FlowStoreEndpointMoveTests {
             Issue.record("Moves should be opt-in")
             return
         }
+    }
+
+    @Test(arguments: [HandleType.source, .target], [true, false])
+    func selfLoopCountsAsOneEdgeAtEitherPort(_ type: HandleType, _ competing: Bool) throws {
+        let loop = FlowEdge(id: "loop", sourceNodeID: "a", sourceHandleID: "out",
+                            targetNodeID: "a", targetHandleID: "in")
+        if competing {
+            store.configuration.graphOwner = .store
+            store.addEdge(loop)
+            store.addEdge(FlowEdge(id: "second", sourceNodeID: "b", sourceHandleID: "out",
+                                   targetNodeID: "a", targetHandleID: "in"))
+            store.selectEdge("loop")
+        } else {
+            store.synchronize(nodes: store.nodes, edges: [loop])
+        }
+        let hit = try #require(store.hitTestHandle(at: CGPoint(x: type == .source ? 150 : 50, y: 150)))
+        store.prepareConnectionPress(hit)
+        store.beginPressedConnection()
+        release(CGPoint(x: type == .source ? 550 : 450, y: 150))
+        #expect(connections == [ConnectionProposal(
+            sourceNodeID: type == .source ? "c" : "a", sourceHandleID: "out",
+            targetNodeID: type == .target ? "c" : "a", targetHandleID: "in", originalEdgeID: "loop")])
+    }
+
+    @Test func rejectedHitOutsideStartAreaIsNotEmptyCanvas() throws {
+        let second = FlowEdge(id: "branch", sourceNodeID: "a", sourceHandleID: "out",
+                              targetNodeID: "c", targetHandleID: "in")
+        store.synchronize(nodes: store.nodes, edges: store.edges + [second])
+        try press(.source)
+        store.beginPressedConnection()
+        release(CGPoint(x: 580, y: 150))
+        guard case .cancelled = events.last else {
+            Issue.record("A handle inside its target radius must block an empty-canvas drop")
+            return
+        }
+        #expect(connections.isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func editingTheRetainedHandleInvalidatesThePressOrDrag(_ beforeThreshold: Bool, _ remove: Bool) throws {
+        store.configuration.graphOwner = .store
+        let original = try #require(store.nodeLookup["a"]?.handles)
+        try press(.target)
+        if !beforeThreshold { store.beginPressedConnection() }
+        store.updateNode("a") { node in
+            node.handles = remove ? [] : [HandleDeclaration(id: "out", type: .target, position: .right)]
+        }
+        store.updateNode("a") { $0.handles = original }
+        if beforeThreshold { store.beginPressedConnection() }
+        release(CGPoint(x: 450, y: 150))
+        #expect(events.count == (beforeThreshold ? 0 : 2))
+        #expect(connections.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func localEditsRespectHoverRemovalPolicy(_ cancel: Bool) throws {
+        store.configuration.graphOwner = .store
+        store.configuration.cancelsDragOnHoveredPortRemoval = cancel
+        try press(.target)
+        store.beginPressedConnection()
+        hover(CGPoint(x: 450, y: 150))
+        store.updateNode("c") { $0.handles.removeLast() }
+        #expect(store.connectionDraft?.moveProposal != nil)
+        store.updateNode("c") { $0.handles.removeLast() }
+        #expect((store.connectionDraft == nil) == cancel)
+        #expect(store.connectionDraft?.targetNodeID == nil && store.connectionDraft?.moveProposal == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func selectionCallbackCannotReviveAnInvalidatedPress(_ edgeCallback: Bool) throws {
+        let original = store.edges
+        let refresh: () -> Void = { [store] in
+            store.synchronize(nodes: store.nodes, edges: [])
+            store.synchronize(nodes: store.nodes, edges: original)
+        }
+        if edgeCallback {
+            store.selectEdge("wire")
+            store.onEdgesChange = { _ in refresh() }
+        } else {
+            store.onNodesChange = { _ in refresh() }
+        }
+        defer { store.onEdgesChange = nil; store.onNodesChange = nil }
+        try press(.target)
+        store.beginPressedConnection()
+        release(CGPoint(x: 450, y: 150))
+        #expect(events.isEmpty && connections.isEmpty)
+    }
+
+    @Test func outsideReleaseClearsTheSnappedMove() throws {
+        try press(.target)
+        store.beginPressedConnection()
+        hover(CGPoint(x: 450, y: 150))
+        let outside = CGPoint(x: -5, y: 150)
+        release(outside)
+        guard case let .cancelled(draft) = events.last else {
+            Issue.record("Expected a cancellation")
+            return
+        }
+        #expect(draft.currentPoint == outside)
+        #expect(draft.targetNodeID == nil && draft.targetHandleID == nil && draft.moveProposal == nil)
+    }
+
+    @Test func loadCancelsAnActiveDragButSkipsPressAndPreview() throws {
+        store.configuration.graphOwner = .store
+        let document = FlowDocument(nodes: store.nodes, edges: store.edges)
+        try press(.target)
+        store.load(document)
+        store.beginPressedConnection()
+        #expect(events.isEmpty)
+        try press(.target)
+        store.beginPressedConnection()
+        let active = try #require(store.connectionDraft)
+        store.load(document)
+        #expect(events == [.began(active), .cancelled(active)])
+        store.connectionDraft = active
+        store.load(document)
+        #expect(store.connectionDraft == nil && events.count == 2)
     }
 }
