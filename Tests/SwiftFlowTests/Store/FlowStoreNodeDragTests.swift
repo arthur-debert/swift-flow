@@ -99,6 +99,98 @@ struct FlowStoreNodeDragTests {
         #expect(store.nodeLookup[a.id] == nil)
     }
 
+    @Test(arguments: [false, true])
+    func parentCallbackCanCancelOrReplaceFinishingDrag(replace: Bool) {
+        let group = FlowNode(id: "group", position: .zero, size: size, data: "Group", acceptsChildren: true)
+        let store = FlowStore(nodes: [a, b, group])
+        store.undoManager = UndoManager()
+        var events: [NodeDragEvent] = []
+        store.onNodeDrag = { events.append($0) }
+        store.onNodeDragEnded = { _ in Issue.record("The interrupted drag submitted positions") }
+        #expect(store.beginNodeDragFromPointer(a.id, mode: .replace))
+        store.updateNodeDrag(translation: translation)
+        store.onNodesChange = { [unowned store] changes in
+            guard case .replace = changes.first else { return }
+            if replace {
+                #expect(store.beginNodeDragFromPointer(b.id, mode: .replace))
+            } else {
+                store.synchronize(nodes: [b, group], edges: [])
+            }
+        }
+
+        store.endNodeDragFromPointer(at: .zero, canvasSize: size)
+        var expected: [NodeDragEvent] = [.began(nodeIDs: [a.id]), .cancelled]
+        if replace { expected.append(.began(nodeIDs: [b.id])) }
+        #expect(events == expected)
+        #expect(store.isNodeDragging == replace)
+        #expect(store.activeInteraction == (replace ? .draggingNodes([b.id]) : nil))
+        #expect(store.undoManager?.canUndo == false)
+    }
+
+    @Test func ungroupingTheDraggedContainerCancelsBeforeRelease() {
+        var group = a, child = b
+        group.acceptsChildren = true
+        child.parentID = group.id
+        let store = FlowStore(nodes: [group, child])
+        var events: [NodeDragEvent] = []
+        store.onNodeDrag = { events.append($0) }
+        store.onNodeDragEnded = { _ in Issue.record("Ungrouping must cancel the drag") }
+        #expect(store.beginNodeDragFromPointer(group.id, mode: .replace))
+        store.updateNodeDrag(translation: translation)
+        #expect(store.ungroupNode(group.id))
+        #expect(!store.isNodeDragging)
+        #expect(store.activeInteraction == nil)
+        store.endNodeDrag()
+        #expect(events == [.began(nodeIDs: [group.id, child.id]), .cancelled])
+    }
+
+    @Test(arguments: [false, true])
+    func synchronousRefreshStopsTheRestOfThePointerUpdate(replace: Bool) {
+        let store = FlowStore(nodes: [a, b])
+        store.configuration.graphOwner = .host
+        store.selectNode(a.id)
+        store.selectNode(b.id, exclusive: false)
+        var events: [NodeDragEvent] = []
+        store.onNodeDrag = { events.append($0) }
+        #expect(store.beginNodeDragFromPointer(a.id, mode: .replace))
+        var positionChanges = 0
+        store.onNodesChange = { [unowned store] changes in
+            guard case .position(let id, _) = changes.first else { return }
+            positionChanges += 1
+            guard positionChanges == 1 else { return }
+            let survivor = id == a.id ? b : a
+            store.synchronize(nodes: [survivor], edges: [])
+            if replace { #expect(store.beginNodeDragFromPointer(survivor.id, mode: .replace)) }
+        }
+
+        store.updateNodeDragFromPointer(translation: translation, at: .zero, canvasSize: size)
+        #expect(positionChanges == 1)
+        let survivor = store.nodeLookup[a.id] == nil ? b : a
+        #expect(store.nodeLookup[survivor.id]?.position == survivor.position)
+        var expected: [NodeDragEvent] = [.began(nodeIDs: [a.id, b.id]), .cancelled]
+        if replace { expected.append(.began(nodeIDs: [survivor.id])) }
+        #expect(events == expected)
+    }
+
+    @Test func acceptedParentChangeAloneDoesNotCompleteAHostOwnedMove() {
+        var group = b
+        group.acceptsChildren = true
+        let store = FlowStore(nodes: [a, group])
+        store.configuration.graphOwner = .host
+        var events: [NodeDragEvent] = []
+        store.onNodeDrag = { events.append($0) }
+        store.onNodeDragEnded = { _ in Issue.record("A host edit must not submit a move") }
+        #expect(store.beginNodeDragFromPointer(a.id, mode: .replace))
+        store.updateNodeDrag(translation: translation)
+        var accepted = a
+        accepted.parentID = group.id
+        store.synchronize(nodes: [accepted, group], edges: [])
+        store.updateNodeDrag(translation: .zero)
+        store.endNodeDragFromPointer(at: .zero, canvasSize: size)
+        #expect(store.nodeLookup[a.id]?.parentID == group.id)
+        #expect(events == [.began(nodeIDs: [a.id]), .cancelled])
+    }
+
     @Test func programmaticMoveOnlySendsPositionsAndMissingPointerEndsWithoutLocation() {
         let store = FlowStore(nodes: [a])
         var events: [NodeDragEvent] = []

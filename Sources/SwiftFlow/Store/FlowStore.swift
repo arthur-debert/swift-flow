@@ -427,6 +427,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if dropTargetNodeID == nodeID {
             dropTargetNodeID = nil
         }
+        if nodeDragSession?.startPositions[nodeID] != nil {
+            cancelNodeDrag()
+        }
         if activeInteractionContainsNode(nodeID) {
             activeInteraction = nil
         }
@@ -552,7 +555,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     private func completeNodeDrag(_ session: NodeDragSession) -> [String: CGPoint]? {
-        if configuration.graphOwner == .store { reconcileDraggedNodeParents(for: session) }
+        if configuration.graphOwner == .store {
+            reconcileDraggedNodeParents(for: session)
+            // The parent change callback can cancel this drag or start another.
+            guard nodeDragSession?.id == session.id else { return nil }
+        }
 
         var endPositions: [String: CGPoint] = [:]
         for (nodeID, _) in session.startPositions {
@@ -561,6 +568,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
         }
 
+        let positionChanged = session.startPositions.contains { id, pos in endPositions[id] != pos }
+        // A host may have synchronized a parent change independently of the move.
+        if configuration.graphOwner == .host { return positionChanged ? endPositions : nil }
+
         var endParentIDs: [String: String?] = [:]
         for nodeID in session.startParentIDs.keys {
             if let node = nodeLookup[nodeID] {
@@ -568,7 +579,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
         }
 
-        let positionChanged = session.startPositions.contains { id, pos in endPositions[id] != pos }
         let parentChanged = session.startParentIDs.contains { id, parentID in
             let endParentID = endParentIDs[id] ?? nil
             return endParentID != parentID
@@ -695,14 +705,17 @@ public final class FlowStore<Data: Sendable & Hashable> {
                 x: start.x + dx,
                 y: start.y + dy
             ))
+            // Each position change can synchronously replace the graph or the drag.
+            guard nodeDragSession?.id == session.id else { return }
         }
     }
 
     /// Move the nodes and report the pointer. Both inputs use the canvas
     /// view's local coordinates, before applying the viewport transform.
     public func updateNodeDragFromPointer(translation: CGSize, at point: CGPoint, canvasSize: CGSize) {
+        guard let session = nodeDragSession else { return }
         updateNodeDrag(translation: translation)
-        if tracksNodePointer {
+        if session.tracksPointer, nodeDragSession?.id == session.id {
             onNodeDrag?(.moved(nodePointer(at: point, canvasSize: canvasSize)))
         }
     }
@@ -727,6 +740,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     private func finishNodeDrag(at release: CGPoint?) {
         guard let session = nodeDragSession else { return }
         let positions = completeNodeDrag(session)
+        guard nodeDragSession?.id == session.id else { return }
         nodeDragSession = nil
         clearActiveInteractionIfDragging()
         if session.tracksPointer {
@@ -2089,7 +2103,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             let parentID = containingParentID(for: node, excluding: excludedNodeIDs)
             parentIDs.updateValue(parentID, forKey: nodeID)
         }
-        applyParentIDs(parentIDs)
+        applyParentIDs(parentIDs, dragID: session.id)
     }
 
     private func containingParentID(for node: FlowNode<Data>, excluding excludedNodeIDs: Set<String>) -> String? {
@@ -2105,9 +2119,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
         return nil
     }
 
-    private func applyParentIDs(_ parentIDs: [String: String?]) {
+    private func applyParentIDs(_ parentIDs: [String: String?], dragID: UUID? = nil) {
         var didChangeHierarchy = false
         for (nodeID, parentID) in parentIDs {
+            if let dragID, nodeDragSession?.id != dragID { break }
             guard isValidNodeParent(parentID, for: nodeID) else { continue }
             guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { continue }
             guard nodes[index].parentID != parentID else { continue }
@@ -2441,6 +2456,7 @@ public enum NodeDragEvent: Equatable, Sendable {
 /// began. Held by `FlowStore` for the lifetime of the drag and consumed
 /// by `endNodeDrag()` to register a single multi-node undo entry.
 struct NodeDragSession: Sendable {
+    let id = UUID()
     var tracksPointer = false
     let startPositions: [String: CGPoint]
     let rootNodeIDs: Set<String>
