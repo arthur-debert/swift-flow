@@ -185,25 +185,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             if case .edge(let id) = focusedTarget, !edgeIDs.contains(id) { clearFocus() }
         }
 
-        if let press = pendingConnectionPress,
-           handleInfo(nodeID: press.nodeID, handleID: press.handleID)?.type != press.handleType
-            || !pressedEdgeIDs.isSubset(of: edgeIDs) {
-            pendingConnectionPress = nil
-        }
-
-        if let draft = connectionDraft {
-            let source = handleInfo(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID)
-            let targetRemoved = draft.targetNodeID.map {
-                handleInfo(nodeID: $0, handleID: draft.targetHandleID) == nil
-            } ?? false
-            if source == nil || (draft.sourceHandleID != nil && source?.type != draft.sourceHandleType)
-                || !draft.originalEdgeIDs.isSubset(of: edgeIDs) || (targetRemoved && configuration.cancelsDragOnHoveredPortRemoval) {
-                cancelConnection()
-            } else if targetRemoved {
-                connectionDraft?.targetNodeID = nil
-                connectionDraft?.targetHandleID = nil
-            }
-        }
+        reconcileConnectionDrag()
         return issues
     }
 
@@ -348,16 +330,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if dropTargetNodeID.map({ nodeIDsToRemove.contains($0) }) == true {
             dropTargetNodeID = nil
         }
-        if let draft = connectionDraft {
-            let lostTarget = draft.targetNodeID.map(nodeIDsToRemove.contains) == true
-            if nodeIDsToRemove.contains(draft.sourceNodeID) || (lostTarget && configuration.cancelsDragOnHoveredPortRemoval)
-                || cascadedEdges.contains(where: { draft.originalEdgeIDs.contains($0.id) }) {
-                cancelConnection()
-            } else if lostTarget {
-                connectionDraft?.targetNodeID = nil
-                connectionDraft?.targetHandleID = nil
-            }
-        }
         if nodeIDsToRemove.contains(where: activeInteractionContainsNode) {
             activeInteraction = nil
         }
@@ -453,13 +425,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
         if dropTargetNodeID == nodeID {
             dropTargetNodeID = nil
         }
-        if connectionDraft?.sourceNodeID == nodeID {
-            connectionDraft = nil
-            clearActiveInteractionIfConnecting()
-        } else if connectionDraft?.targetNodeID == nodeID {
-            connectionDraft?.targetNodeID = nil
-            connectionDraft?.targetHandleID = nil
-        }
         if activeInteractionContainsNode(nodeID) {
             activeInteraction = nil
         }
@@ -509,15 +474,18 @@ public final class FlowStore<Data: Sendable & Hashable> {
         let oldZIndex = nodes[index].zIndex
         let oldParentID = nodes[index].parentID
         let oldSize = nodes[index].size
+        let oldHandles = nodes[index].handles
         transform(&nodes[index])
-        nodeLookup[nodeID] = nodes[index]
+        let updated = nodes[index]
+        nodeLookup[nodeID] = updated
         if nodes[index].zIndex != oldZIndex || nodes[index].parentID != oldParentID {
             rebuildSortedNodes()
         }
         if nodes[index].size != oldSize {
             nodeSnapshots.removeValue(forKey: nodeID)
         }
-        emitNodeChange(.replace(nodes[index]))
+        if updated.handles != oldHandles { reconcileConnectionDrag() }
+        emitNodeChange(.replace(updated))
     }
 
     public func updateNodeSize(_ nodeID: String, size: CGSize) {
@@ -891,7 +859,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
         guard isValidEdgeParent(edge.parentID) else { return }
         edges.append(edge)
         connectionLookup[edge.sourceNodeID, default: []].append(edge)
-        connectionLookup[edge.targetNodeID, default: []].append(edge)
+        if edge.targetNodeID != edge.sourceNodeID {
+            connectionLookup[edge.targetNodeID, default: []].append(edge)
+        }
         onEdgesChange?([.add(edge)])
         let captured = edge
         registerUndo(actionName: "Add Edge") { store in
@@ -1027,11 +997,12 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Selection
 
     public func selectNode(_ nodeID: String, exclusive: Bool = true) {
-        guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        guard nodeLookup[nodeID] != nil else { return }
         let shouldExclusive = exclusive || !configuration.multiSelectionEnabled
         if shouldExclusive {
             clearSelection()
         }
+        guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         selectedNodeIDs.insert(nodeID)
         focusedTarget = .node(nodeID)
         nodes[index].isSelected = true
@@ -1594,76 +1565,126 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     // MARK: - Connection Draft
 
-    private var pendingConnectionPress: HandleHitResult?
-    private var pressedEdgeIDs = Set<String>()
+    private var pendingConnectionPress: ConnectionDraft?
 
-    private func incomingEdgeIDs(nodeID: String, handleID: String?, type: HandleType) -> Set<String> {
-        guard type == .target, configuration.tracksIncomingEdgesDuringDrag else { return [] }
-        return Set(edgesForNode(nodeID).filter {
-            $0.targetNodeID == nodeID && $0.targetHandleID == handleID
-        }.map(\.id))
+    private func reconcileConnectionDrag() {
+        if let press = pendingConnectionPress, !hasCurrentOrigin(press) {
+            clearConnectionPress()
+        }
+
+        if let draft = connectionDraft {
+            let targetRemoved = draft.targetNodeID.map {
+                let target = handleInfo(nodeID: $0, handleID: draft.targetHandleID)
+                return target == nil || (draft.targetHandleType != nil && draft.targetHandleType != target?.type)
+            } ?? false
+            if !hasCurrentOrigin(draft) || (targetRemoved && configuration.cancelsDragOnHoveredPortRemoval) {
+                cancelConnection()
+            } else if targetRemoved {
+                connectionDraft?.clearTarget()
+            }
+        }
+    }
+
+    private func edges(at draft: ConnectionDraft) -> [FlowEdge] {
+        edgesForNode(draft.sourceNodeID).filter { edge in
+            switch draft.sourceHandleType {
+            case .source:
+                edge.sourceNodeID == draft.sourceNodeID && edge.sourceHandleID == draft.sourceHandleID
+            case .target:
+                edge.targetNodeID == draft.sourceNodeID && edge.targetHandleID == draft.sourceHandleID
+            }
+        }
+    }
+
+    private func hasCurrentOrigin(_ draft: ConnectionDraft) -> Bool {
+        guard let source = handleInfo(nodeID: draft.sourceNodeID, handleID: draft.sourceHandleID),
+              draft.sourceHandleID == nil || source.type == draft.sourceHandleType else { return false }
+        guard !draft.originalEdgeIDs.isEmpty else { return true }
+        let attached = edges(at: draft)
+        guard draft.originalEdgeIDs.isSubset(of: attached.map(\.id)) else { return false }
+        guard let original = draft.movableEdge else { return true }
+        // An owner can keep an edge ID while changing the other endpoint.
+        guard attached.contains(where: { ConnectionProposal(moving: $0) == original }) else { return false }
+        let sourcePort = handleInfo(nodeID: original.sourceNodeID, handleID: original.sourceHandleID)
+        let targetPort = handleInfo(nodeID: original.targetNodeID, handleID: original.targetHandleID)
+        return sourcePort?.type == .source && targetPort != nil
+            && (original.targetHandleID == nil || targetPort?.type == .target)
+    }
+
+    private func draftForPress(_ hit: HandleHitResult) -> ConnectionDraft {
+        var draft = ConnectionDraft(
+            sourceNodeID: hit.nodeID, sourceHandleID: hit.handleID,
+            sourceHandleType: hit.handleType, sourceHandlePosition: hit.handlePosition, currentPoint: .zero
+        )
+        let trackIncoming = hit.handleType == .target && configuration.tracksIncomingEdgesDuringDrag
+        guard trackIncoming || configuration.allowsEdgeEndpointMoves else { return draft }
+        let attached = edges(at: draft)
+        if trackIncoming {
+            draft.originalEdgeIDs = Set(attached.map(\.id))
+        }
+        if configuration.allowsEdgeEndpointMoves {
+            // Capture selection before selecting the card can clear it.
+            let candidates = attached.count == 1 ? attached : attached.filter { selectedEdgeIDs.contains($0.id) }
+            if candidates.count == 1, let edge = candidates.first {
+                draft.movableEdge = ConnectionProposal(moving: edge)
+                draft.originalEdgeIDs.insert(edge.id)
+            }
+        }
+        return draft
     }
 
     func prepareConnectionPress(_ hit: HandleHitResult) {
-        pendingConnectionPress = hit
-        pressedEdgeIDs = incomingEdgeIDs(nodeID: hit.nodeID, handleID: hit.handleID, type: hit.handleType)
+        pendingConnectionPress = draftForPress(hit)
     }
 
     func clearConnectionPress() {
         pendingConnectionPress = nil
-        pressedEdgeIDs.removeAll()
     }
 
     func beginPressedConnection() {
-        guard let hit = pendingConnectionPress,
-              handleInfo(nodeID: hit.nodeID, handleID: hit.handleID)?.type == hit.handleType,
-              pressedEdgeIDs.isSubset(of: incomingEdgeIDs(nodeID: hit.nodeID, handleID: hit.handleID, type: hit.handleType)) else { return }
-        beginConnection(nodeID: hit.nodeID, handleID: hit.handleID, handleType: hit.handleType,
-                        handlePosition: hit.handlePosition, originalEdges: pressedEdgeIDs)
-        clearConnectionPress()
+        guard let draft = pendingConnectionPress else { return }
+        guard hasCurrentOrigin(draft) else {
+            clearConnectionPress()
+            return
+        }
+        beginConnection(draft)
     }
 
-    func beginConnection(nodeID: String, handleID: String?, handleType: HandleType, handlePosition: HandlePosition, originalEdges: Set<String>? = nil) {
+    func beginConnection(nodeID: String, handleID: String?, handleType: HandleType, handlePosition: HandlePosition) {
+        beginConnection(draftForPress(.init(nodeID: nodeID, handleID: handleID,
+                                           handleType: handleType, handlePosition: handlePosition)))
+    }
+
+    private func beginConnection(_ draft: ConnectionDraft) {
         guard connectionDraft == nil else { return }
-        if configuration.selectsNodeOnDrag { selectNode(nodeID) }
-        connectionDraft = ConnectionDraft(
-            sourceNodeID: nodeID,
-            sourceHandleID: handleID,
-            sourceHandleType: handleType,
-            sourceHandlePosition: handlePosition,
-            targetNodeID: nil,
-            targetHandleID: nil,
-            currentPoint: .zero
-        )
-        connectionDraft?.originalEdgeIDs = originalEdges ?? incomingEdgeIDs(nodeID: nodeID, handleID: handleID, type: handleType)
-        activeInteraction = .connecting(sourceNodeID: nodeID, sourceHandleID: handleID)
-        if let connectionDraft { onConnectionDrag?(.began(connectionDraft)) }
+        // Selecting a card can synchronously deliver a graph refresh through
+        // the host's change callbacks. Keep the original press observable.
+        pendingConnectionPress = draft
+        if configuration.selectsNodeOnDrag { selectNode(draft.sourceNodeID) }
+        guard pendingConnectionPress == draft, connectionDraft == nil else { return }
+        clearConnectionPress()
+        connectionDraft = draft
+        activeInteraction = .connecting(sourceNodeID: draft.sourceNodeID, sourceHandleID: draft.sourceHandleID)
+        onConnectionDrag?(.began(draft))
     }
 
     func updateConnection(to point: CGPoint, targetNodeID: String? = nil, targetHandleID: String? = nil) {
-        connectionDraft?.currentPoint = point
-        connectionDraft?.targetNodeID = targetNodeID
-        connectionDraft?.targetHandleID = targetHandleID
-        if let connectionDraft { onConnectionDrag?(.moved(connectionDraft)) }
+        guard var draft = connectionDraft else { return }
+        draft.currentPoint = point
+        draft.targetNodeID = targetNodeID
+        draft.targetHandleID = targetHandleID
+        draft.targetHandleType = targetNodeID.flatMap { handleInfo(nodeID: $0, handleID: targetHandleID)?.type }
+        connectionDraft = draft
+        onConnectionDrag?(.moved(draft))
     }
 
     func endConnection(targetNodeID: String, targetHandleID: String?) {
         guard let draft = connectionDraft else { return }
-        let proposal: ConnectionProposal
-        if draft.sourceHandleType == .source {
-            proposal = ConnectionProposal(
-                sourceNodeID: draft.sourceNodeID,
-                sourceHandleID: draft.sourceHandleID,
-                targetNodeID: targetNodeID,
-                targetHandleID: targetHandleID
-            )
-        } else {
-            proposal = ConnectionProposal(
-                sourceNodeID: targetNodeID,
-                sourceHandleID: targetHandleID,
-                targetNodeID: draft.sourceNodeID,
-                targetHandleID: draft.sourceHandleID
-            )
+        guard hasCurrentOrigin(draft),
+              let target = handleInfo(nodeID: targetNodeID, handleID: targetHandleID),
+              let proposal = draft.proposal(to: targetNodeID, handleID: targetHandleID, type: target.type) else {
+            cancelConnection()
+            return
         }
         let validator = configuration.connectionValidator ?? DefaultConnectionValidator()
         connectionDraft = nil
@@ -1677,37 +1698,61 @@ public final class FlowStore<Data: Sendable & Hashable> {
         }
     }
 
-    /// The handle a wire would connect to if it were released at `canvasPoint`.
-    func connectionTarget(at canvasPoint: CGPoint) -> (nodeID: String, handleID: String)? {
-        guard let draft = connectionDraft else { return nil }
-        return findNearestHandle(
+    private enum ConnectionHit {
+        case empty
+        case blocked
+        case target(nodeID: String, handleID: String)
+    }
+
+    private func connectionHit(at canvasPoint: CGPoint) -> ConnectionHit {
+        guard let draft = connectionDraft, let hit = findNearestHandle(
             at: canvasPoint,
             excludingNodeID: draft.sourceNodeID,
-            targetType: draft.sourceHandleType == .source ? .target : .source
-        )
+            targetType: draft.sourceHandleType == .source ? .target : .source,
+            moveDraft: configuration.allowsEdgeEndpointMoves ? draft : nil
+        ) else { return .empty }
+
+        // A rejected hit blocks both a more distant port and a canvas drop.
+        if hit.isMove && (draft.movableEdgeID == nil ||
+            (hit.nodeID == draft.sourceNodeID && hit.handleID == draft.sourceHandleID)) {
+            return .blocked
+        }
+        return .target(nodeID: hit.nodeID, handleID: hit.handleID)
+    }
+
+    /// The handle a wire would connect to if it were released at `canvasPoint`.
+    func connectionTarget(at canvasPoint: CGPoint) -> (nodeID: String, handleID: String)? {
+        guard case let .target(nodeID, handleID) = connectionHit(at: canvasPoint) else { return nil }
+        return (nodeID, handleID)
     }
 
     /// Ends a wire drag where the pointer was released. `point` is in the
     /// canvas view's coordinates and can differ from the last movement.
     func releaseConnection(at point: CGPoint, canvasSize: CGSize) {
-        guard connectionDraft != nil else { return }
-        let canvasPoint = viewport.screenToCanvas(point)
-        if let target = connectionTarget(at: canvasPoint) {
-            endConnection(targetNodeID: target.nodeID, targetHandleID: target.handleID)
-            return
-        }
-        connectionDraft?.currentPoint = point
-        connectionDraft?.targetNodeID = nil
-        connectionDraft?.targetHandleID = nil
-        guard CGRect(origin: .zero, size: canvasSize).contains(point),
-              hitTestHandle(at: canvasPoint) == nil, hitTestNode(at: canvasPoint) == nil,
-              let draft = connectionDraft else {
+        guard var draft = connectionDraft else { return }
+        draft.currentPoint = point
+        draft.clearTarget()
+        connectionDraft = draft
+        guard CGRect(origin: .zero, size: canvasSize).contains(point) else {
             cancelConnection()
             return
         }
-        connectionDraft = nil
-        clearActiveInteractionIfConnecting()
-        onConnectionDrag?(.droppedOnCanvas(draft))
+        let canvasPoint = viewport.screenToCanvas(point)
+        switch connectionHit(at: canvasPoint) {
+        case let .target(nodeID, handleID):
+            endConnection(targetNodeID: nodeID, targetHandleID: handleID)
+        case .blocked:
+            cancelConnection()
+        case .empty:
+            guard hitTestHandle(at: canvasPoint) == nil, hitTestNode(at: canvasPoint) == nil,
+                  hasCurrentOrigin(draft) else {
+                cancelConnection()
+                return
+            }
+            connectionDraft = nil
+            clearActiveInteractionIfConnecting()
+            onConnectionDrag?(.droppedOnCanvas(draft))
+        }
     }
 
     func cancelConnection() {
@@ -1735,26 +1780,36 @@ public final class FlowStore<Data: Sendable & Hashable> {
         return HandleInfo(point: point, position: decl.position, type: decl.type)
     }
 
-    func findNearestHandle(at canvasPoint: CGPoint, excludingNodeID: String, targetType: HandleType, threshold: CGFloat = 40) -> (nodeID: String, handleID: String)? {
+    func findNearestHandle(
+        at canvasPoint: CGPoint, excludingNodeID: String, targetType: HandleType,
+        threshold: CGFloat = 40, moveDraft: ConnectionDraft? = nil
+    ) -> (nodeID: String, handleID: String, isMove: Bool)? {
         var bestDistance: CGFloat = threshold
-        var bestResult: (nodeID: String, handleID: String)?
+        var bestResult: (nodeID: String, handleID: String, isMove: Bool)?
 
         for index in nodeIndicesHitTestOrder {
             let node = nodes[index]
-            guard node.id != excludingNodeID else { continue }
             for handle in node.handles {
-                guard handle.type == targetType else { continue }
+                let isMove = handle.type != targetType
+                guard isMove ? moveDraft != nil : node.id != excludingNodeID else { continue }
                 let area = handle.connectionTargetArea ?? .point(radius: threshold)
-                guard let distance = hitDistance(from: canvasPoint, to: handle, in: node, area: area) else {
-                    continue
+                var distance = hitDistance(from: canvasPoint, to: handle, in: node, area: area)
+                // The pressed port can cancel a drop even if it accepts no connections.
+                let origin = node.id == moveDraft?.sourceNodeID && handle.id == moveDraft?.sourceHandleID
+                if origin, let startDistance = hitDistance(
+                    from: canvasPoint, to: handle, in: node, area: handle.connectionStartArea ?? .point(radius: 25)
+                ) {
+                    distance = min(distance ?? .infinity, startDistance)
                 }
-                if distance < bestDistance {
+                guard let distance else { continue }
+                // An ordinary connection wins a tie. Between moves, prefer
+                // cancellation to switching to an equally distant neighbor.
+                if distance < bestDistance || (distance == bestDistance && bestResult?.isMove == true && (!isMove || origin)) {
                     bestDistance = distance
-                    bestResult = (nodeID: node.id, handleID: handle.id)
+                    bestResult = (node.id, handle.id, isMove)
                 }
             }
         }
-
         return bestResult
     }
 
@@ -2111,9 +2166,12 @@ public final class FlowStore<Data: Sendable & Hashable> {
         var lookup: [String: [FlowEdge]] = [:]
         for edge in edges {
             lookup[edge.sourceNodeID, default: []].append(edge)
-            lookup[edge.targetNodeID, default: []].append(edge)
+            if edge.targetNodeID != edge.sourceNodeID {
+                lookup[edge.targetNodeID, default: []].append(edge)
+            }
         }
         connectionLookup = lookup
+        if configuration.graphOwner == .store { reconcileConnectionDrag() }
     }
 }
 
@@ -2137,6 +2195,47 @@ public enum ConnectionDragEvent: Sendable, Equatable {
 
 public struct ConnectionDraft: Equatable, Sendable {
     public internal(set) var originalEdgeIDs: Set<String> = []
+    fileprivate var movableEdge: ConnectionProposal?
+    fileprivate var targetHandleType: HandleType?
+
+    fileprivate mutating func clearTarget() {
+        targetNodeID = nil
+        targetHandleID = nil
+        targetHandleType = nil
+    }
+
+    /// The edge identified at pointer-down, available from the began event.
+    public var movableEdgeID: String? { movableEdge?.originalEdgeID }
+
+    /// The proposed endpoints while hovering over another handle of the
+    /// same type. The source and target of the draft itself still describe
+    /// where the pointer started and where it is now.
+    public var moveProposal: ConnectionProposal? {
+        guard let targetNodeID, targetHandleType == sourceHandleType else { return nil }
+        return proposal(to: targetNodeID, handleID: targetHandleID, type: sourceHandleType)
+    }
+
+    fileprivate func proposal(to nodeID: String, handleID: String?, type: HandleType) -> ConnectionProposal? {
+        if sourceHandleType == type {
+            guard var move = movableEdge,
+                  nodeID != sourceNodeID || handleID != sourceHandleID else { return nil }
+            if type == .source {
+                move.sourceNodeID = nodeID
+                move.sourceHandleID = handleID
+            } else {
+                move.targetNodeID = nodeID
+                move.targetHandleID = handleID
+            }
+            return move
+        }
+        if sourceHandleType == .source {
+            return ConnectionProposal(sourceNodeID: sourceNodeID, sourceHandleID: sourceHandleID,
+                                      targetNodeID: nodeID, targetHandleID: handleID)
+        }
+        return ConnectionProposal(sourceNodeID: nodeID, sourceHandleID: handleID,
+                                  targetNodeID: sourceNodeID, targetHandleID: sourceHandleID)
+    }
+
     public var sourceNodeID: String
     public var sourceHandleID: String?
     public var sourceHandleType: HandleType
@@ -2210,6 +2309,8 @@ extension FlowStore where Data: Codable {
 
     public func load(_ document: FlowDocument<Data>) {
         guard configuration.graphOwner == .store else { return }
+        clearConnectionPress()
+        if case .connecting = activeInteraction { cancelConnection() }
         animationTask?.cancel()
         animationTask = nil
         viewportAnimations = (nil, nil, nil)
