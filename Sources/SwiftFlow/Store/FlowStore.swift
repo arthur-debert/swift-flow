@@ -73,6 +73,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     public var onNodesChange: (([NodeChange<Data>]) -> Void)?
     public var onEdgesChange: (([EdgeChange]) -> Void)?
+    /// Optional feedback for pointer drags on the canvas. The host can capture
+    /// the original graph at `began` and decide how to save a move at `ended`.
+    public var onNodeDrag: ((NodeDragEvent) -> Void)?
     /// The final positions of a completed move. Cancelled drags never call this.
     public var onNodeDragEnded: (([String: CGPoint]) -> Void)?
     public var onConnect: ((ConnectionProposal) -> Void)?
@@ -321,8 +324,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             focusedTarget = nil
         }
         if nodeDragSession?.startPositions.keys.contains(where: { nodeIDsToRemove.contains($0) }) == true {
-            nodeDragSession = nil
-            clearActiveInteractionIfDragging()
+            cancelNodeDrag()
         }
         if hoveredNodeID.map({ nodeIDsToRemove.contains($0) }) == true {
             hoveredNodeID = nil
@@ -424,6 +426,9 @@ public final class FlowStore<Data: Sendable & Hashable> {
         }
         if dropTargetNodeID == nodeID {
             dropTargetNodeID = nil
+        }
+        if nodeDragSession?.startPositions[nodeID] != nil {
+            cancelNodeDrag()
         }
         if activeInteractionContainsNode(nodeID) {
             activeInteraction = nil
@@ -550,7 +555,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
     }
 
     private func completeNodeDrag(_ session: NodeDragSession) -> [String: CGPoint]? {
-        if configuration.graphOwner == .store { reconcileDraggedNodeParents(for: session) }
+        if configuration.graphOwner == .store {
+            reconcileDraggedNodeParents(for: session)
+            // The parent change callback can cancel this drag or start another.
+            guard nodeDragSession?.id == session.id else { return nil }
+        }
 
         var endPositions: [String: CGPoint] = [:]
         for (nodeID, _) in session.startPositions {
@@ -559,6 +568,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
         }
 
+        let positionChanged = session.startPositions.contains { id, pos in endPositions[id] != pos }
+        // A host may have synchronized a parent change independently of the move.
+        if configuration.graphOwner == .host { return positionChanged ? endPositions : nil }
+
         var endParentIDs: [String: String?] = [:]
         for nodeID in session.startParentIDs.keys {
             if let node = nodeLookup[nodeID] {
@@ -566,7 +579,6 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
         }
 
-        let positionChanged = session.startPositions.contains { id, pos in endPositions[id] != pos }
         let parentChanged = session.startParentIDs.contains { id, parentID in
             let endParentID = endParentIDs[id] ?? nil
             return endParentID != parentID
@@ -638,11 +650,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// together. Idempotent — overwrites any leaked prior session so a
     /// view that disappeared mid-drag can't poison the next drag.
     public func beginNodeDrag(_ nodeID: String) {
-        guard let node = nodeLookup[nodeID], node.isDraggable else {
-            nodeDragSession = nil
-            clearActiveInteractionIfDragging()
-            return
-        }
+        cancelNodeDrag()
+        guard let node = nodeLookup[nodeID], node.isDraggable else { return }
         var selectedDragNodeIDs: Set<String> = []
         if node.isSelected, selectedNodeIDs.count > 1 {
             for id in selectedNodeIDs {
@@ -696,16 +705,47 @@ public final class FlowStore<Data: Sendable & Hashable> {
                 x: start.x + dx,
                 y: start.y + dy
             ))
+            // Each position change can synchronously replace the graph or the drag.
+            guard nodeDragSession?.id == session.id else { return }
         }
+    }
+
+    /// Move the nodes and report the pointer. Both inputs use the canvas
+    /// view's local coordinates, before applying the viewport transform.
+    public func updateNodeDragFromPointer(translation: CGSize, at point: CGPoint, canvasSize: CGSize) {
+        guard let session = nodeDragSession else { return }
+        updateNodeDrag(translation: translation)
+        if session.tracksPointer, nodeDragSession?.id == session.id {
+            onNodeDrag?(.moved(nodePointer(at: point, canvasSize: canvasSize)))
+        }
+    }
+
+    private func nodePointer(at point: CGPoint, canvasSize: CGSize) -> CGPoint? {
+        guard CGRect(origin: .zero, size: canvasSize).contains(point) else { return nil }
+        return viewport.screenToCanvas(point)
+    }
+
+    /// Finish at the actual release point in the canvas view's coordinates,
+    /// which can differ from the last move. Positions come from the last update.
+    public func endNodeDragFromPointer(at point: CGPoint, canvasSize: CGSize) {
+        finishNodeDrag(at: nodePointer(at: point, canvasSize: canvasSize))
     }
 
     /// Finalize the active session: registers a single multi-node undo
     /// entry via ``completeMoveNodes(from:)`` and clears the session.
     public func endNodeDrag() {
+        finishNodeDrag(at: nil)
+    }
+
+    private func finishNodeDrag(at release: CGPoint?) {
         guard let session = nodeDragSession else { return }
         let positions = completeNodeDrag(session)
+        guard nodeDragSession?.id == session.id else { return }
         nodeDragSession = nil
         clearActiveInteractionIfDragging()
+        if session.tracksPointer {
+            onNodeDrag?(positions == nil ? .cancelled : .ended(release))
+        }
         if let positions { onNodeDragEnded?(positions) }
     }
 
@@ -713,8 +753,16 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// out-of-band cancellation (e.g. drag interrupted by a modal) — the
     /// gesture's normal end path should call ``endNodeDrag()`` instead.
     public func cancelNodeDrag() {
+        guard let session = nodeDragSession else { return }
         nodeDragSession = nil
         clearActiveInteractionIfDragging()
+        if session.tracksPointer { onNodeDrag?(.cancelled) }
+    }
+
+    var tracksNodePointer: Bool { nodeDragSession?.tracksPointer == true }
+
+    func cancelNodePointerDrag() {
+        if tracksNodePointer { cancelNodeDrag() }
     }
 
     /// Mark a node-resize operation as the current interaction owner.
@@ -724,6 +772,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             clearActiveInteractionIfResizing()
             return
         }
+        cancelNodePointerDrag()
         activeInteraction = .resizingNodes(existingNodeIDs)
     }
 
@@ -735,6 +784,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// Mark a node's text editing surface as the current interaction owner.
     public func beginTextEditing(nodeID: String) {
         guard nodeLookup[nodeID] != nil else { return }
+        cancelNodePointerDrag()
         focusedTarget = .node(nodeID)
         activeInteraction = .editingText(nodeID: nodeID)
     }
@@ -1105,7 +1155,18 @@ public final class FlowStore<Data: Sendable & Hashable> {
         }
     }
 
+    /// Begin a canvas drag and report the complete set of moving nodes
+    /// before the first position update.
     public func beginNodeDragFromPointer(_ nodeID: String, mode: FlowSelectionMode) -> Bool {
+        guard beginNodeDragWithSelection(nodeID, mode: mode) else { return false }
+        if let onNodeDrag, case let .draggingNodes(ids) = activeInteraction {
+            nodeDragSession?.tracksPointer = true
+            onNodeDrag(.began(nodeIDs: ids))
+        }
+        return isNodeDragging
+    }
+
+    func beginNodeDragWithSelection(_ nodeID: String, mode: FlowSelectionMode) -> Bool {
         guard mode == .replace else { return false }
         if configuration.selectsNodeOnDrag {
             if selectedNodeIDs.contains(nodeID) {
@@ -1184,6 +1245,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
     // MARK: - Selection Rect Interaction
 
     func beginSelectionRect() {
+        cancelNodePointerDrag()
         activeInteraction = .selectingRect
     }
 
@@ -1266,6 +1328,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     func beginBackgroundDrag(at origin: CGPoint, selecting: Bool) {
         if configuration.panOnBackgroundDrag && configuration.panEnabled && !selecting {
+            cancelNodePointerDrag()
             panTranslation = .zero
             activeInteraction = .panning
         } else if configuration.selectionEnabled && configuration.multiSelectionEnabled {
@@ -1657,6 +1720,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     private func beginConnection(_ draft: ConnectionDraft) {
         guard connectionDraft == nil else { return }
+        cancelNodePointerDrag()
         // Selecting a card can synchronously deliver a graph refresh through
         // the host's change callbacks. Keep the original press observable.
         pendingConnectionPress = draft
@@ -2039,7 +2103,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
             let parentID = containingParentID(for: node, excluding: excludedNodeIDs)
             parentIDs.updateValue(parentID, forKey: nodeID)
         }
-        applyParentIDs(parentIDs)
+        applyParentIDs(parentIDs, dragID: session.id)
     }
 
     private func containingParentID(for node: FlowNode<Data>, excluding excludedNodeIDs: Set<String>) -> String? {
@@ -2055,9 +2119,10 @@ public final class FlowStore<Data: Sendable & Hashable> {
         return nil
     }
 
-    private func applyParentIDs(_ parentIDs: [String: String?]) {
+    private func applyParentIDs(_ parentIDs: [String: String?], dragID: UUID? = nil) {
         var didChangeHierarchy = false
         for (nodeID, parentID) in parentIDs {
+            if let dragID, nodeDragSession?.id != dragID { break }
             guard isValidNodeParent(parentID, for: nodeID) else { continue }
             guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else { continue }
             guard nodes[index].parentID != parentID else { continue }
@@ -2325,7 +2390,7 @@ extension FlowStore where Data: Codable {
         // pending interactive-update batch belongs to the old document.
         snapshotGeneration += 1
         nodeSnapshots.removeAll()
-        nodeDragSession = nil
+        cancelNodeDrag()
         pendingNodeChanges.removeAll()
         isInteractiveUpdateActive = false
 
@@ -2375,10 +2440,24 @@ extension FlowStore where Data: Codable {
 
 // MARK: - NodeDragSession
 
+/// Feedback for a pointer drag on the canvas. Locations are in canvas
+/// coordinates, or nil when the pointer is outside the canvas view.
+public enum NodeDragEvent: Equatable, Sendable {
+    case began(nodeIDs: Set<String>)
+    case moved(CGPoint?)
+    /// Immediately followed by `onNodeDragEnded`. The release location is
+    /// also nil if the caller ended the drag without supplying a location.
+    case ended(CGPoint?)
+    /// Interrupted or unchanged. No positions will be submitted.
+    case cancelled
+}
+
 /// Snapshot of node positions captured at the moment a node-move drag
 /// began. Held by `FlowStore` for the lifetime of the drag and consumed
 /// by `endNodeDrag()` to register a single multi-node undo entry.
 struct NodeDragSession: Sendable {
+    let id = UUID()
+    var tracksPointer = false
     let startPositions: [String: CGPoint]
     let rootNodeIDs: Set<String>
     let startParentIDs: [String: String?]

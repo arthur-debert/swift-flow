@@ -455,6 +455,8 @@ public struct FlowCanvas<
             syncDragCursor(for: interaction)
             if case .connecting = interaction {
                 escapeMonitor.start(in: keyboardFocus.view) { [store] in store.cancelConnection() }
+            } else if store.tracksNodePointer {
+                escapeMonitor.start(in: keyboardFocus.view) { [store] in store.cancelNodePointerDrag() }
             } else {
                 escapeMonitor.stop()
             }
@@ -468,6 +470,7 @@ public struct FlowCanvas<
             viewportInteractionResetTask = nil
             isViewportInteracting = false
             cancelPrimaryPress()
+            store.cancelNodePointerDrag()
 
             #if os(macOS)
             escapeMonitor.stop()
@@ -1036,7 +1039,7 @@ public struct FlowCanvas<
                     store.updateSelectionRect(rect)
                     store.selectInRect(rect)
                 case .draggingNodes:
-                    store.updateNodeDrag(translation: value.translation)
+                    store.updateNodeDragFromPointer(translation: value.translation, at: value.location, canvasSize: canvasSize)
                 case .connecting:
                     let target = store.connectionTarget(at: store.viewport.screenToCanvas(value.location))
                     store.updateConnection(to: value.location, targetNodeID: target?.nodeID, targetHandleID: target?.handleID)
@@ -1048,7 +1051,7 @@ public struct FlowCanvas<
                     switch store.activeInteraction {
                     case .selectingRect: store.endSelectionRect()
                     case .panning: store.endPan()
-                    case .draggingNodes: store.endNodeDrag()
+                    case .draggingNodes: store.endNodeDragFromPointer(at: value.location, canvasSize: canvasSize)
                     case .connecting:
                         store.releaseConnection(at: value.location, canvasSize: canvasSize)
                     default: break

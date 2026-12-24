@@ -41,9 +41,7 @@ struct ConnectionEscapeMonitorTests {
         }
     }
 
-    /// The canvas starts watching when a wire drag begins and stops when it ends.
-    @Test func theCanvasCancelsItsWireWhenTheApplicationReceivesEscape() async throws {
-        let store = FlowStore(nodes: [FlowNode(id: "a", position: .zero, data: "a")])
+    private func makeCanvasWindow(_ store: FlowStore<String>) -> NSWindow {
         let host = NSHostingView(rootView: FlowCanvas(store: store).frame(width: 400, height: 300))
         // The window is never shown. It gives the events a window to name.
         let window = NSWindow(
@@ -52,6 +50,13 @@ struct ConnectionEscapeMonitorTests {
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    /// The canvas starts watching when a wire drag begins and stops when it ends.
+    @Test func theCanvasCancelsItsWireWhenTheApplicationReceivesEscape() async throws {
+        let store = FlowStore(nodes: [FlowNode(id: "a", position: .zero, data: "a")])
+        let window = makeCanvasWindow(store)
         func begin() {
             store.beginConnection(
                 nodeID: "a", handleID: "source", handleType: .source, handlePosition: .bottom)
@@ -68,6 +73,24 @@ struct ConnectionEscapeMonitorTests {
             try await pressEscape { store.connectionDraft == nil }
             #expect(store.connectionDraft == nil)
         }
+    }
+
+    @Test func theCanvasCancelsAnObservedNodeDragOnEscape() async throws {
+        let store = FlowStore(nodes: [FlowNode(id: "a", position: .zero, data: "a")])
+        var events: [NodeDragEvent] = []
+        store.onNodeDrag = { events.append($0) }
+        store.onNodeDragEnded = { _ in Issue.record("Escape must not save the move") }
+        let window = makeCanvasWindow(store)
+
+        #expect(store.beginNodeDragFromPointer("a", mode: .replace))
+        store.updateNodeDrag(translation: CGSize(width: 12, height: 2))
+        for _ in 0..<100 where store.isNodeDragging {
+            NSApplication.shared.sendEvent(try key(53, in: window))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!store.isNodeDragging)
+        store.endNodeDragFromPointer(at: .zero, canvasSize: window.frame.size)
+        #expect(events == [.began(nodeIDs: ["a"]), .cancelled])
     }
 
     @Test func escapeInAnotherWindowIsLeftAlone() throws {

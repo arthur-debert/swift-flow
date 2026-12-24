@@ -1,7 +1,7 @@
 #if os(macOS)
 import AppKit
 
-/// Lets Escape cancel a wire while it is being dragged. A drag can start
+/// Lets Escape cancel a wire or node while it is being dragged. A drag can start
 /// while another view, such as a text field, has the keyboard. Moving the
 /// focus could commit that view's text, so this watches for the key instead.
 @MainActor
@@ -29,7 +29,7 @@ final class ConnectionEscapeMonitor {
         cancel = nil
     }
 
-    /// Whether the event was Escape and cancelled the wire. The key then goes
+    /// Whether the event was Escape and cancelled the drag. The key then goes
     /// no further, so it cannot also revert a field or close a sheet.
     func handle(_ event: NSEvent) -> Bool {
         guard let cancel, event.keyCode == 53, event.window === view?.window else { return false }

@@ -49,7 +49,8 @@ struct FlowDragHandleModifier<Data: Sendable & Hashable>: ViewModifier {
                             if FlowSelectionModifier.isAdditiveSelectionActive {
                                 return
                             }
-                            guard store.beginNodeDragFromPointer(nodeID, mode: .replace) else { return }
+                            // This external handle has no canvas-local pointer location.
+                            guard store.beginNodeDragWithSelection(nodeID, mode: .replace) else { return }
                             sessionActive = true
                         }
                         store.updateNodeDrag(translation: value.translation)
